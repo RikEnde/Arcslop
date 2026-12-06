@@ -1,0 +1,6 @@
+# Line endings: Unix scripts LF, Windows batch files CRLF, ROMs and disc images untouched.
+gradlew  text eol=lf
+*.bat    text eol=crlf
+*.jar    binary
+*.rom    binary
+*.adf    binary

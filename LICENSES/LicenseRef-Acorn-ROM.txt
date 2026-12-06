@@ -1,0 +1,9 @@
+RISC OS 3.11 ROM image (roms/riscos311.rom)
+
+Copyright (C) 1987-1992 Acorn Computers Ltd. All rights reserved.
+
+This file is not covered by Arcslop's BSD 3-Clause License, and no licence for
+it has been granted to the Arcslop project. It is included, as is common
+practice for emulators of Acorn machines, so that the emulator works out of
+the box. If you are the rights holder and want it removed, please get in
+touch.

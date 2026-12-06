@@ -1,0 +1,11 @@
+.gradle/
+.kotlin/
+.tools
+.tools/
+.claude/
+**/build/
+.idea/
+*.iml
+.DS_Store
+# The machine's CMOS RAM, saved between runs.
+cmos.bin

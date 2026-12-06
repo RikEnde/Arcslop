@@ -1,0 +1,273 @@
+// SPDX-FileCopyrightText: 2026 The Arcslop contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
+package arcslop.desktop
+
+import arcslop.archimedes.ArcClock
+import arcslop.archimedes.ArcKey
+import arcslop.archimedes.ArcMachine
+import arcslop.archimedes.Memc
+import arcslop.archimedes.Typist
+import arcslop.devkit.BuildError
+import arcslop.devkit.Program
+import arcslop.cpu.Disassembler
+import java.awt.GraphicsEnvironment
+import java.awt.image.BufferedImage
+import java.io.File
+import java.io.IOException
+import javax.imageio.ImageIO
+import javax.swing.JOptionPane
+import javax.swing.SwingUtilities
+import javax.swing.UIManager
+import kotlin.system.exitProcess
+
+const val USAGE = """Usage: arcslop [options]
+  --roms DIR          Directory with riscos311.rom (default: built in)
+  --ram SIZE          512K (A305), 1M (A310), 2M or 4M (default: 1M)
+  --cmos FILE         Where the CMOS RAM is kept (default: ~/.arcslop/cmos.bin);
+                      a missing file starts with RISC OS's defaults
+  --scale N           Window size: 1, 1.5 or 2; 1 is 832 x 576 (default: 1)
+  --disc FILE         Put an ADFS disc image (.adf, .adl) in drive 0; a BASIC
+                      (.bas) or assembler (.asm) source is built onto a disc first
+  --disc1 FILE        Put an ADFS disc image or source in drive 1
+  --run FILE          Build FILE onto a disc in drive 0 as --disc does, then at the
+                      desktop open the command line (F12) and run its program
+  --type TEXT         At the desktop, open the command line (F12) and type TEXT;
+                      \n starts a new line
+  --screenshot FILE   Run without a window, save a PNG of the picture, then exit
+  --seconds N         Seconds to run before the screenshot or listing (default: 25)
+  --disassemble A-B   Run without a window, then list the code from hex address A to B
+  --no-sound          Run without sound"""
+
+data class Options(
+    /** Null means the ROM built into the jar. */
+    val romDirectory: File? = null,
+    val ramSize: Int = ArcMachine.A310_RAM,
+    val cmosFile: File? = File(System.getProperty("user.home"), ".arcslop/cmos.bin"),
+    val scale: Double = 1.0,
+    val discs: List<File?> = listOf(null, null),
+    val screenshot: File? = null,
+    val seconds: Double = 25.0,
+    val disassemble: IntRange? = null,
+    val sound: Boolean = true,
+    /** A source to build onto a disc in drive 0 and run, or null. */
+    val run: File? = null,
+    /** Text to type at the command line once the desktop is up, or null. */
+    val typeText: String? = null,
+    /** True if --cmos was given; a headless run only saves the CMOS RAM then. */
+    val cmosGiven: Boolean = false,
+) {
+    val headless: Boolean get() = screenshot != null || disassemble != null
+
+    companion object {
+        fun parse(args: Array<String>): Options {
+            var options = Options()
+            var i = 0
+            fun value(): String = args.getOrNull(++i) ?: throw IllegalArgumentException("${args[i - 1]} needs a value")
+            while (i < args.size) {
+                options = when (val arg = args[i]) {
+                    "--roms" -> options.copy(romDirectory = File(value()))
+                    "--ram" -> options.copy(ramSize = when (value().uppercase()) {
+                        "512K", "512" -> 0x80000
+                        "1M", "1" -> 0x100000
+                        "2M", "2" -> 0x200000
+                        "4M", "4" -> 0x400000
+                        else -> throw IllegalArgumentException("--ram must be 512K, 1M, 2M or 4M")
+                    })
+                    "--cmos" -> options.copy(cmosFile = File(value()), cmosGiven = true)
+                    "--scale" -> options.copy(scale = value().toDoubleOrNull()?.takeIf { it in 0.5..3.0 }
+                        ?: throw IllegalArgumentException("--scale must be 1, 1.5 or 2"))
+                    "--disc" -> options.copy(discs = listOf(File(value()), options.discs[1]))
+                    "--disc1" -> options.copy(discs = listOf(options.discs[0], File(value())))
+                    "--screenshot" -> options.copy(screenshot = File(value()))
+                    "--seconds" -> options.copy(seconds = value().toDoubleOrNull()?.takeIf { it > 0 }
+                        ?: throw IllegalArgumentException("--seconds must be a positive number"))
+                    "--disassemble" -> options.copy(disassemble = parseRange(value()))
+                    "--no-sound" -> options.copy(sound = false)
+                    "--run" -> options.copy(run = File(value()))
+                    "--type" -> options.copy(typeText = value().replace("\\n", "\n"))
+                    "--help", "-h" -> {
+                        println(USAGE)
+                        exitProcess(0)
+                    }
+                    else -> throw IllegalArgumentException("Unknown option: $arg")
+                }
+                i++
+            }
+            if (options.run != null && (options.discs[0] != null || options.typeText != null)) {
+                throw IllegalArgumentException("--run puts in its own disc and types its own command: no --disc or --type with it")
+            }
+            return options
+        }
+
+        /** A hex address such as `3800000`, `&3800000` or `0x3800000`, or null. */
+        private fun address(text: String): Int? =
+            text.trim().removePrefix("&").removePrefix("$").removePrefix("0x")
+                .toIntOrNull(16)?.takeIf { it in 0..0x3FFFFFF }
+
+        private fun parseRange(text: String): IntRange {
+            val parts = text.split("-")
+            val start = address(parts[0])
+            val end = if (parts.size == 2) address(parts[1]) else start.takeIf { parts.size == 1 }
+            if (start == null || end == null || end < start) {
+                throw IllegalArgumentException("--disassemble needs hex addresses START-END, as in 3800000-3800040")
+            }
+            return start..end
+        }
+    }
+}
+
+/**
+ * The OS ROM (© Acorn): RISC OS 3.11, 2 MiB. The build copies
+ * roms/riscos311.rom into the jar; --roms DIR reads it from a directory.
+ */
+class Roms(val os: ByteArray) {
+    fun newMachine(ramSize: Int, cmos: ByteArray?) = ArcMachine(os, ramSize, cmos)
+
+    companion object {
+        const val NAME = "riscos311.rom"
+        private const val RESOURCES = "/arcslop/roms/"
+
+        fun load(directory: File?): Roms {
+            val bytes = if (directory == null) {
+                val stream = Roms::class.java.getResourceAsStream(RESOURCES + NAME)
+                    ?: throw IOException("The built-in $NAME is missing from the jar")
+                stream.use { it.readBytes() }
+            } else {
+                val file = File(directory, NAME)
+                if (!file.isFile) throw IOException("Missing ${file.absolutePath}")
+                if (file.length() > Memc.ROM_SIZE) throw IOException("${file.absolutePath} is larger than 2 MiB")
+                file.readBytes()
+            }
+            if (bytes.size !in listOf(0x80000, 0x100000, 0x200000)) {
+                throw IOException("The ROM must be 512 KiB, 1 MiB or 2 MiB, not ${bytes.size} bytes")
+            }
+            return Roms(bytes)
+        }
+    }
+}
+
+/** Where Run Program starts browsing: programs/ here, or the disc directory. */
+fun defaultProgramDirectory(): File = File("programs").takeIf { it.isDirectory }?.absoluteFile ?: defaultDiscDirectory()
+
+/** Where Insert Disc starts browsing: discs/ here, or beside the jar. */
+fun defaultDiscDirectory(): File {
+    val here = File("discs")
+    if (here.isDirectory) return here.absoluteFile
+    val jar = runCatching { File(Roms::class.java.protectionDomain.codeSource.location.toURI()).parentFile }.getOrNull()
+    val beside = jar?.let { File(it, "discs") }
+    return if (beside?.isDirectory == true) beside else File(".").absoluteFile
+}
+
+/** How long after power-on the desktop is ready for the command line, with time to spare. */
+const val DESKTOP_TICKS = 22L * ArcClock.TICKS_PER_SECOND
+
+/** What to type for [options]' `--run` or `--type` once the desktop is up, or null. */
+fun commandText(options: Options, program: Program?): String? = when {
+    program != null -> program.runCommand + "\n"
+    else -> options.typeText
+}
+
+/** Queue F12 and [text] on [typist], to start once the machine has run [DESKTOP_TICKS]. */
+fun typeAtCommandLine(typist: Typist, machine: ArcMachine, text: String) {
+    typist.enqueueKeys(listOf(ArcKey.F12), delayTicks = maxOf(1L, DESKTOP_TICKS - machine.clock.ticks))
+    typist.enqueueWait(ArcClock.TICKS_PER_SECOND / 2L)
+    typist.enqueue(text)
+}
+
+/**
+ * Builds a machine and runs it for [Options.seconds] as fast as it can, with
+ * the discs from [options], typing what `--run` or `--type` asks for (and
+ * running on until it is typed). Blank CMOS RAM gets RISC OS's defaults, as
+ * in the window. Disc changes are not saved.
+ */
+fun runHeadless(roms: Roms, options: Options): ArcMachine {
+    val cmos = options.cmosFile?.takeIf { options.cmosGiven && it.isFile }?.readBytes()
+    val machine = roms.newMachine(options.ramSize, cmos)
+    machine.cmos.time = Emulator::hostTime
+    for ((drive, file) in options.discs.withIndex()) {
+        if (file != null) machine.fdc.drives[drive] = ProgramDisc.load(file)
+    }
+    val built = options.run?.let { ProgramDisc.build(it) }
+    if (built != null) machine.fdc.drives[0] = built.disc
+    val typist = Typist()
+    commandText(options, built?.program)?.let { typeAtCommandLine(typist, machine, it) }
+    val fresh = machine.cmos.data.drop(0x10).all { it == 0.toByte() }
+    if (fresh) machine.keyboard.press(ArcKey.DELETE)
+    val end = (options.seconds * ArcClock.TICKS_PER_SECOND).toLong()
+    while (machine.clock.ticks < end || typist.busy) {
+        typist.update(machine)
+        Emulator.runFrame(machine)
+        if (fresh && machine.clock.ticks > 3 * ArcClock.TICKS_PER_SECOND && machine.keyboard.isHeld(ArcKey.DELETE)) {
+            machine.keyboard.release(ArcKey.DELETE)
+            machine.keyboardChanged()
+        }
+    }
+    if (options.cmosGiven) options.cmosFile?.let {
+        it.absoluteFile.parentFile?.mkdirs()
+        it.writeBytes(machine.cmos.data)
+    }
+    return machine
+}
+
+/** Writes [machine]'s picture to [file] as a PNG. */
+fun saveScreenshot(machine: ArcMachine, file: File) {
+    val vidc = machine.vidc
+    val image = BufferedImage(vidc.frameWidth, vidc.frameHeight, BufferedImage.TYPE_INT_RGB)
+    image.setRGB(0, 0, vidc.frameWidth, vidc.frameHeight, vidc.pixels, 0, arcslop.archimedes.Vidc.WIDTH)
+    file.absoluteFile.parentFile?.mkdirs()
+    ImageIO.write(image, "png", file)
+}
+
+fun useSystemLookAndFeel() {
+    if (GraphicsEnvironment.isHeadless()) return
+    try {
+        UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName())
+    } catch (e: Exception) {
+        System.err.println("Keeping Swing's own look: ${e.message}")
+    }
+}
+
+fun main(args: Array<String>) {
+    System.setProperty("apple.awt.application.name", "Arcslop")
+    System.setProperty("apple.laf.useScreenMenuBar", "true")
+    useSystemLookAndFeel()
+    val options = try {
+        Options.parse(args)
+    } catch (e: IllegalArgumentException) {
+        System.err.println(e.message)
+        System.err.println(USAGE)
+        exitProcess(2)
+    }
+    val roms = try {
+        Roms.load(options.romDirectory)
+    } catch (e: IOException) {
+        val message = "${e.message}\n\nArcslop needs RISC OS 3.11 as ${Roms.NAME}: pass --roms DIR with the 2 MiB image."
+        System.err.println(message)
+        if (!options.headless && !GraphicsEnvironment.isHeadless()) {
+            JOptionPane.showMessageDialog(null, message, "Arcslop", JOptionPane.ERROR_MESSAGE)
+        }
+        exitProcess(1)
+    }
+    if (options.headless) {
+        val machine = try {
+            runHeadless(roms, options)
+        } catch (e: BuildError) {
+            System.err.println(e.message)
+            exitProcess(1)
+        } catch (e: Exception) {
+            System.err.println("Couldn't run: ${e.message}")
+            exitProcess(1)
+        }
+        options.disassemble?.let {
+            println(machine.cpu.state().summary)
+            println(Disassembler({ a -> machine.memc.peekWord(a) }).listing(it.first, it.last))
+        }
+        options.screenshot?.let {
+            saveScreenshot(machine, it)
+            println("Saved ${it.path}")
+        }
+        return
+    }
+    SwingUtilities.invokeLater { EmulatorWindow(roms, options).show() }
+}

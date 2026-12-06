@@ -1,0 +1,22 @@
+Arcslop
+Copyright 2026 The Arcslop contributors
+
+Licensed under the BSD 3-Clause License (see LICENSE). Files listed in
+REUSE.toml as third-party keep their own licenses; see LICENSES/.
+
+The build setup, run.sh and the shape of the desktop front end follow Beebslop
+and Elkslop, Copyright 2026 The Beebslop and Elkslop contributors, under the
+same BSD 3-Clause License. In the devkit, Expression.kt is copied from
+Beebslop's devkit (with BASIC V's binary numbers and shifts added), and
+BasicTokeniser.kt, Assembler.kt (its passes and statement handling),
+Devkit.kt and archimedes/.../Typist.kt are adapted from Beebslop's
+BasicTokeniser.kt, Assembler.kt, Devkit.kt and Typist.kt, under the same
+license.
+
+The RISC OS 3.11 ROM image (roms/riscos311.rom) is copyright Acorn Computers
+Ltd and is included without a licence; it is not covered by the BSD License.
+See LICENSES/LicenseRef-Acorn-ROM.txt.
+
+------------------------------------------------------------------------------
+Gradle wrapper (gradlew, gradlew.bat, gradle/wrapper/):
+Copyright 2015-2021 the original authors. Apache License, Version 2.0.
