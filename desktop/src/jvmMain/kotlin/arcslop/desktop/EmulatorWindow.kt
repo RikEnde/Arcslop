@@ -5,6 +5,8 @@ package arcslop.desktop
 
 import arcslop.archimedes.ArcKey
 import arcslop.archimedes.FloppyDisc
+import arcslop.debugger.DebuggerWindow
+import arcslop.devkit.Swis
 import arcslop.devkit.BuildError
 import java.awt.BorderLayout
 import java.awt.FileDialog
@@ -44,6 +46,13 @@ class EmulatorWindow(private val roms: Roms, private val options: Options) {
     private val pauseItem = JCheckBoxMenuItem("Pause")
     private val shortcut = Toolkit.getDefaultToolkit().menuShortcutKeyMaskEx
     private val isMac = System.getProperty("os.name").lowercase().startsWith("mac")
+    private val debuggerWindowLazy = lazy {
+        DebuggerWindow(emulator.debugTarget, "Arcslop Debugger", Swis::name, AppIcon::install).also { it.labels = labels }
+    }
+    private val debuggerWindow by debuggerWindowLazy
+
+    /** Names for the debugger: the vectors and chips, and the labels of the program run last. */
+    @Volatile private var labels: Map<Int, String> = debuggerLabels()
 
     init {
         emulator = Emulator(
@@ -66,6 +75,9 @@ class EmulatorWindow(private val roms: Roms, private val options: Options) {
                 override fun discSaveFailed(drive: Int, file: File, error: IOException) = SwingUtilities.invokeLater {
                     JOptionPane.showMessageDialog(frame, "Couldn't save drive $drive to ${file.path}: ${error.message}", TITLE, JOptionPane.ERROR_MESSAGE)
                 }
+                override fun debuggerStopped() {
+                    SwingUtilities.invokeLater { debuggerWindow.show() }
+                }
                 override fun pausedChanged(paused: Boolean) {
                     this@EmulatorWindow.paused = paused
                     SwingUtilities.invokeLater { pauseItem.isSelected = paused }
@@ -76,13 +88,19 @@ class EmulatorWindow(private val roms: Roms, private val options: Options) {
         panel = ScreenPanel(emulator) { updateTitle() }
         panel.scale = options.scale
         for ((drive, file) in options.discs.withIndex()) if (file != null) insertDisc(drive, file)
-        options.run?.let { runProgram(it) }
-        options.typeText?.let { emulator.typeAtCommandLine(it) }
+        options.run?.let { runProgram(it, options.breakpoints) }
+        options.typeText?.let { text ->
+            breakpoints(options.breakpoints, emptyMap())?.let { emulator.typeAtCommandLine(text, it) }
+        }
+        if (options.run == null && options.typeText == null) {
+            breakpoints(options.breakpoints, emptyMap())?.forEach { emulator.setBreakpoint(it, true) }
+        }
     }
 
     private fun panelRepaint() = panel.repaint()
 
     fun show() {
+        AppIcon.install(frame)
         frame.defaultCloseOperation = JFrame.DO_NOTHING_ON_CLOSE
         frame.jMenuBar = menus()
         frame.contentPane.add(panel, BorderLayout.CENTER)
@@ -170,6 +188,17 @@ class EmulatorWindow(private val roms: Roms, private val options: Options) {
         }
         bar.add(discs)
 
+        val debug = JMenu("Debug")
+        // Cmd+D is Insert Disc, so the debugger has B.
+        debug.add(item("Debugger...", KeyStroke.getKeyStroke(KeyEvent.VK_B, if (isMac) shortcut else shortcut or InputEvent.SHIFT_DOWN_MASK)) {
+            debuggerWindow.show()
+        })
+        debug.add(item("Break into Debugger") {
+            emulator.debugTarget.debugPause()
+            debuggerWindow.show()
+        })
+        bar.add(debug)
+
         val keys = JMenu("Keys")
         for (key in listOf(ArcKey.BREAK, ArcKey.PRINT, ArcKey.SCROLL_LOCK, ArcKey.INSERT, ArcKey.COPY, ArcKey.F11, ArcKey.F12)) {
             keys.add(item(key.label) { tap(key) })
@@ -230,15 +259,29 @@ class EmulatorWindow(private val roms: Roms, private val options: Options) {
         runProgram(File(dialog.directory, name))
     }
 
-    /** Builds [file] onto a disc in drive 0, and runs it from the command line. */
-    private fun runProgram(file: File) {
+    /** The addresses of `--break` [texts], or null after telling the user one is wrong. */
+    private fun breakpoints(texts: List<String>, programLabels: Map<String, Int>): List<Int>? = try {
+        resolveBreakpoints(texts, programLabels)
+    } catch (e: IllegalArgumentException) {
+        JOptionPane.showMessageDialog(frame, e.message, TITLE, JOptionPane.ERROR_MESSAGE)
+        null
+    }
+
+    /**
+     * Builds [file] onto a disc in drive 0, and runs it from the command line,
+     * stopping at [breakTexts] (hex, or the program's labels).
+     */
+    private fun runProgram(file: File, breakTexts: List<String> = emptyList()) {
         try {
             val built = ProgramDisc.build(file)
+            val breakpoints = breakpoints(breakTexts, built.labels) ?: return
+            labels = debuggerLabels(built.labels)
+            if (debuggerWindowLazy.isInitialized()) debuggerWindow.labels = labels
             emulator.insertDisc(0, built.disc, null)
             discNames[0] = file.name
             writeProtectItems[0]?.isSelected = false
             updateTitle()
-            emulator.typeAtCommandLine(built.program.runCommand + "\n")
+            emulator.typeAtCommandLine(built.program.runCommand + "\n", breakpoints)
         } catch (e: BuildError) {
             JOptionPane.showMessageDialog(frame, e.message, TITLE, JOptionPane.ERROR_MESSAGE)
         }

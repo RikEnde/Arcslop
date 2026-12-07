@@ -10,7 +10,11 @@ import arcslop.archimedes.Memc
 import arcslop.archimedes.Typist
 import arcslop.devkit.BuildError
 import arcslop.devkit.Program
+import arcslop.cpu.Debugger
 import arcslop.cpu.Disassembler
+import arcslop.debugger.DebugSession
+import arcslop.devkit.Devkit
+import arcslop.devkit.Swis
 import java.awt.GraphicsEnvironment
 import java.awt.image.BufferedImage
 import java.io.File
@@ -35,8 +39,14 @@ const val USAGE = """Usage: arcslop [options]
   --type TEXT         At the desktop, open the command line (F12) and type TEXT;
                       \n starts a new line
   --screenshot FILE   Run without a window, save a PNG of the picture, then exit
-  --seconds N         Seconds to run before the screenshot or listing (default: 25)
+  --seconds N         Seconds to run before the screenshot or listing (default: 25;
+                      with --break and --run or --type, 10 more after the typing)
   --disassemble A-B   Run without a window, then list the code from hex address A to B
+  --break ADDR        Stop at ADDR and open the debugger; repeat for more. ADDR is
+                      hex, or a label in the --run program; with --run or --type
+                      it is set once the command line opens. Without a window
+                      (with --disassemble or --screenshot), the run ends there
+                      and the registers are printed
   --no-sound          Run without sound"""
 
 data class Options(
@@ -54,6 +64,8 @@ data class Options(
     val run: File? = null,
     /** Text to type at the command line once the desktop is up, or null. */
     val typeText: String? = null,
+    /** Where to stop, as given: hex addresses or labels in the --run program. */
+    val breakpoints: List<String> = emptyList(),
     /** True if --cmos was given; a headless run only saves the CMOS RAM then. */
     val cmosGiven: Boolean = false,
 ) {
@@ -86,6 +98,7 @@ data class Options(
                     "--no-sound" -> options.copy(sound = false)
                     "--run" -> options.copy(run = File(value()))
                     "--type" -> options.copy(typeText = value().replace("\\n", "\n"))
+                    "--break" -> options.copy(breakpoints = options.breakpoints + value())
                     "--help", "-h" -> {
                         println(USAGE)
                         exitProcess(0)
@@ -159,6 +172,29 @@ fun defaultDiscDirectory(): File {
     return if (beside?.isDirectory == true) beside else File(".").absoluteFile
 }
 
+/**
+ * The addresses of [breakpoints], hex or labels in [labels] (a label wins
+ * where a name could be either).
+ * @throws IllegalArgumentException for one that is neither.
+ */
+fun resolveBreakpoints(breakpoints: List<String>, labels: Map<String, Int>): List<Int> = breakpoints.map { text ->
+    labels[text] ?: Devkit.hexAddress(text)
+        ?: throw IllegalArgumentException("--break $text: not a hex address" + if (labels.isEmpty()) "" else " or a label in the program")
+}
+
+/** Names the debugger gives addresses: the hardware vectors, the chips, and [program]'s labels. */
+fun debuggerLabels(program: Map<String, Int> = emptyMap()): Map<Int, String> =
+    ARC_LABELS + program.entries.associate { (name, address) -> address to name }
+
+private val ARC_LABELS = mapOf(
+    0x00 to "ResetVector", 0x04 to "UndefinedVector", 0x08 to "SwiVector", 0x0C to "PrefetchAbortVector",
+    0x10 to "DataAbortVector", 0x14 to "AddressExceptionVector", 0x18 to "IrqVector", 0x1C to "FiqVector",
+    Memc.IOC_BASE to "IOC", Memc.VIDC_BASE to "VIDC", Memc.MEMC_REGISTERS to "MEMC", Memc.ROM_HIGH to "ROM",
+)
+
+/** How long a headless run with `--break` runs on after typing its command, at least. */
+const val BREAK_WAIT_TICKS = 10L * ArcClock.TICKS_PER_SECOND
+
 /** How long after power-on the desktop is ready for the command line, with time to spare. */
 const val DESKTOP_TICKS = 22L * ArcClock.TICKS_PER_SECOND
 
@@ -168,10 +204,15 @@ fun commandText(options: Options, program: Program?): String? = when {
     else -> options.typeText
 }
 
-/** Queue F12 and [text] on [typist], to start once the machine has run [DESKTOP_TICKS]. */
-fun typeAtCommandLine(typist: Typist, machine: ArcMachine, text: String) {
+/**
+ * Queue F12 and [text] on [typist], to start once the machine has run
+ * [DESKTOP_TICKS]; [opened] runs when the command line is open, before the
+ * typing.
+ */
+fun typeAtCommandLine(typist: Typist, machine: ArcMachine, text: String, opened: ((ArcMachine) -> Unit)? = null) {
     typist.enqueueKeys(listOf(ArcKey.F12), delayTicks = maxOf(1L, DESKTOP_TICKS - machine.clock.ticks))
     typist.enqueueWait(ArcClock.TICKS_PER_SECOND / 2L)
+    if (opened != null) typist.enqueueAction(opened)
     typist.enqueue(text)
 }
 
@@ -181,7 +222,19 @@ fun typeAtCommandLine(typist: Typist, machine: ArcMachine, text: String) {
  * running on until it is typed). Blank CMOS RAM gets RISC OS's defaults, as
  * in the window. Disc changes are not saved.
  */
-fun runHeadless(roms: Roms, options: Options): ArcMachine {
+fun runHeadless(roms: Roms, options: Options): ArcMachine = runHeadlessToBreakpoint(roms, options).machine
+
+/**
+ * The machine after [runHeadlessToBreakpoint], why it stopped early, if it
+ * did, and names for addresses, with the `--run` program's labels.
+ */
+class HeadlessRun(val machine: ArcMachine, val stop: String?, val labels: Map<Int, String>)
+
+/**
+ * [runHeadless], ending early when the CPU is about to execute one of
+ * [Options.breakpoints], which are set as the window sets them.
+ */
+fun runHeadlessToBreakpoint(roms: Roms, options: Options): HeadlessRun {
     val cmos = options.cmosFile?.takeIf { options.cmosGiven && it.isFile }?.readBytes()
     val machine = roms.newMachine(options.ramSize, cmos)
     machine.cmos.time = Emulator::hostTime
@@ -191,13 +244,32 @@ fun runHeadless(roms: Roms, options: Options): ArcMachine {
     val built = options.run?.let { ProgramDisc.build(it) }
     if (built != null) machine.fdc.drives[0] = built.disc
     val typist = Typist()
-    commandText(options, built?.program)?.let { typeAtCommandLine(typist, machine, it) }
+    val breakpoints = resolveBreakpoints(options.breakpoints, built?.labels ?: emptyMap())
+    val debugger = Debugger(machine.memc::peekWord)
+    val command = commandText(options, built?.program)
+    if (command != null) {
+        typeAtCommandLine(typist, machine, command) { for (address in breakpoints) debugger.setBreakpoint(address) }
+    } else {
+        for (address in breakpoints) debugger.setBreakpoint(address)
+    }
     val fresh = machine.cmos.data.drop(0x10).all { it == 0.toByte() }
     if (fresh) machine.keyboard.press(ArcKey.DELETE)
-    val end = (options.seconds * ArcClock.TICKS_PER_SECOND).toLong()
+    var end = (options.seconds * ArcClock.TICKS_PER_SECOND).toLong()
+    var typed = false
+    val cpu = machine.cpu
+    var stop: String? = null
     while (machine.clock.ticks < end || typist.busy) {
         typist.update(machine)
-        Emulator.runFrame(machine)
+        // A breakpoint in a program just typed needs time for it to load and run.
+        if (!typed && !typist.busy && breakpoints.isNotEmpty() && command != null) {
+            typed = true
+            end = maxOf(end, machine.clock.ticks + BREAK_WAIT_TICKS)
+        }
+        val finished = Emulator.runFrame(machine, Emulator.Frame(machine.clock.ticks), { debugger.active && debugger.shouldStop(cpu) })
+        if (!finished) {
+            stop = DebugSession.describeStop(debugger.stopReason, cpu)
+            break
+        }
         if (fresh && machine.clock.ticks > 3 * ArcClock.TICKS_PER_SECOND && machine.keyboard.isHeld(ArcKey.DELETE)) {
             machine.keyboard.release(ArcKey.DELETE)
             machine.keyboardChanged()
@@ -207,7 +279,7 @@ fun runHeadless(roms: Roms, options: Options): ArcMachine {
         it.absoluteFile.parentFile?.mkdirs()
         it.writeBytes(machine.cmos.data)
     }
-    return machine
+    return HeadlessRun(machine, stop, debuggerLabels(built?.labels ?: emptyMap()))
 }
 
 /** Writes [machine]'s picture to [file] as a PNG. */
@@ -250,8 +322,11 @@ fun main(args: Array<String>) {
         exitProcess(1)
     }
     if (options.headless) {
-        val machine = try {
-            runHeadless(roms, options)
+        val run = try {
+            runHeadlessToBreakpoint(roms, options)
+        } catch (e: IllegalArgumentException) {
+            System.err.println(e.message)
+            exitProcess(2)
         } catch (e: BuildError) {
             System.err.println(e.message)
             exitProcess(1)
@@ -259,9 +334,14 @@ fun main(args: Array<String>) {
             System.err.println("Couldn't run: ${e.message}")
             exitProcess(1)
         }
+        val machine = run.machine
+        if (options.breakpoints.isNotEmpty()) {
+            println(run.stop ?: "No breakpoint reached in ${options.seconds} seconds")
+        }
+        if (options.disassemble != null || options.breakpoints.isNotEmpty()) println(machine.cpu.state().summary)
         options.disassemble?.let {
-            println(machine.cpu.state().summary)
-            println(Disassembler({ a -> machine.memc.peekWord(a) }).listing(it.first, it.last))
+            val labels = run.labels
+            println(Disassembler({ a -> machine.memc.peekWord(a) }, Swis::name) { labels[it] }.listing(it.first, it.last))
         }
         options.screenshot?.let {
             saveScreenshot(machine, it)

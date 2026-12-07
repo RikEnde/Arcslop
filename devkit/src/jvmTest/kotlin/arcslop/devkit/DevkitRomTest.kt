@@ -52,6 +52,44 @@ class DevkitRomTest {
     }
 
     @Test
+    fun riscOsUsesADevkitEDisc() {
+        // RISC OS runs the program from the root, which reads a file two directories down
+        // (in a shared fragment) and saves its own; the devkit reads the disc back.
+        val program = Program(Adfs.typedFile("Hello", Adfs.TYPE_BASIC, BasicTokeniser.tokenise(
+            """
+            X%=OPENIN("ADFS::0.$.!App.Deeper.Inner")
+            A$=GET$#X%
+            CLOSE#X%
+            OSCLI("CDir ADFS::0.$.New")
+            X%=OPENOUT("ADFS::0.$.New.Out")
+            BPUT#X%,A$+"!"
+            CLOSE#X%
+            """.trimIndent(),
+        )))
+        val app = AdfsDirectory(
+            "!App",
+            listOf(
+                Adfs.typedFile("!Run", 0xFEB, "Echo".encodeToByteArray()),
+                AdfsFile("Big", 0, 0, ByteArray(5000) { it.toByte() }),
+                AdfsDirectory("Deeper", listOf(Adfs.typedFile("Inner", Adfs.TYPE_TEXT, "Inside".encodeToByteArray()))),
+            ),
+        )
+        val machine: ArcMachine = desktop()
+        val disc = FloppyDisc.fromImage(Devkit.disc(listOf(program), format = AdfsFormat.E, entries = listOf(app)))
+        machine.fdc.drives[0] = disc
+        machine.command(program.runCommand)
+        machine.runForSeconds(10.0)
+        machine.command("CheckMap :0")
+        machine.runForSeconds(3.0)
+        machine.savePicture("e-format")
+        val read = Adfs.read(disc.toImage())
+        val out = assertIs<AdfsFile>(assertNotNull(assertIs<AdfsDirectory>(read.root["New"])["Out"], "BASIC wrote no New.Out"))
+        assertEquals("Inside!\n", out.data.decodeToString())
+        val big = assertIs<AdfsFile>(assertIs<AdfsDirectory>(read.root["!App"])["Big"])
+        assertContentEquals(ByteArray(5000) { it.toByte() }, big.data)
+    }
+
+    @Test
     fun machineCodeRunsFromADevkitDisc() {
         val assembly = Assembler.assemble(
             """

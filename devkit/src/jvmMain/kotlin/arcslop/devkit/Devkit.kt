@@ -83,12 +83,22 @@ object Devkit {
         return base.take(Adfs.MAX_NAME_LENGTH)
     }
 
-    /** An `.adl` disc image named [discName] holding [programs] in its root directory. */
-    fun disc(programs: List<Program>, discName: String = "Arcslop", bootOption: Int = 0): ByteArray {
-        val names = programs.groupBy { it.file.name.lowercase() }.values.firstOrNull { it.size > 1 }
-        if (names != null) throw BuildError("Two files would be called ${names[0].file.name} on the disc: rename one, or use --name")
+    /**
+     * A disc image named [discName] holding [programs] and [entries] in its
+     * root directory: `.adl` for [AdfsFormat.L], `.adf` for [AdfsFormat.E].
+     */
+    fun disc(
+        programs: List<Program>,
+        discName: String = "Arcslop",
+        bootOption: Int = 0,
+        format: AdfsFormat = AdfsFormat.L,
+        entries: List<AdfsEntry> = emptyList(),
+    ): ByteArray {
+        val all = programs.map { it.file } + entries
+        val names = all.groupBy { it.name.lowercase() }.values.firstOrNull { it.size > 1 }
+        if (names != null) throw BuildError("Two files would be called ${names[0].name} on the disc: rename one, or use --name")
         return try {
-            Adfs.write(AdfsDisc(discName, AdfsDirectory(discName, programs.map { it.file }), bootOption))
+            Adfs.write(AdfsDisc(discName, AdfsDirectory(discName, all), bootOption), format)
         } catch (e: IllegalArgumentException) {
             throw BuildError(e.message ?: "Can't make the disc")
         }
@@ -106,11 +116,15 @@ object Devkit {
 }
 
 const val DEVKIT_USAGE = """Usage: devkit [options] FILE...
-Builds BBC BASIC V (.bas) and ARM assembler (.asm) sources onto an ADFS
-L-format disc image (.adl, 640K), each in the root directory, named after its
-file and cut to 10 characters: hello.bas is hello. Other files go on as they
-are: NAME,xxx gets file type xxx, .txt is Text and anything else Data.
-  -o FILE         The disc image to write (default: the first file's name, .adl)
+Builds BBC BASIC V (.bas) and ARM assembler (.asm) sources onto an ADFS disc
+image, each in the root directory, named after its file and cut to 10
+characters: hello.bas is hello. Other files go on as they are: NAME,xxx gets
+file type xxx, .txt is Text and anything else Data.
+  -o FILE         The disc image to write (default: the first file's name, with
+                  .adl or .adf for the format)
+  --format F      L: 640K, old map, .adl (the default); E: 800K, new map, .adf
+  --zip FILE      Put the contents of a zip made on RISC OS (such as by SparkFS)
+                  on the disc, keeping file types, dates and directories
   --name NAME     The name on disc, up to 10 characters (one file only)
   --exec ADDR     Where machine code starts: a label or hex address (one source
                   only; default: its first byte)
@@ -143,6 +157,8 @@ fun runDevkit(args: List<String>, out: (String) -> Unit = ::println) {
     var boot = 0
     var symbols = false
     var all: File? = null
+    var format = AdfsFormat.L
+    val zips = mutableListOf<File>()
     var i = 0
     fun value(): String = args.getOrNull(++i) ?: throw IllegalArgumentException("${args[i - 1]} needs a value")
     while (i < args.size) {
@@ -154,6 +170,12 @@ fun runDevkit(args: List<String>, out: (String) -> Unit = ::println) {
             "--boot" -> boot = value().toIntOrNull()?.takeIf { it in 0..3 } ?: throw IllegalArgumentException("--boot is 0 to 3")
             "--symbols" -> symbols = true
             "--all" -> all = File(value())
+            "--format" -> {
+                val text = value()
+                format = AdfsFormat.entries.firstOrNull { it.name.equals(text, ignoreCase = true) }
+                    ?: throw IllegalArgumentException("--format is L or E")
+            }
+            "--zip" -> zips += File(value())
             "--list" -> { list(File(value()), out); return }
             "--help", "-h" -> { out(DEVKIT_USAGE); return }
             else -> if (arg.startsWith("-")) throw IllegalArgumentException("Unknown option: $arg") else files += File(arg)
@@ -180,17 +202,21 @@ fun runDevkit(args: List<String>, out: (String) -> Unit = ::println) {
         if (output == null) output = File(directory, "build/programs.adl")
     }
 
-    if (files.isEmpty()) throw IllegalArgumentException("No files")
+    if (files.isEmpty() && zips.isEmpty()) throw IllegalArgumentException("No files")
     if (files.size > 1 && (name != null || exec != null)) {
         throw IllegalArgumentException("--name and --exec go with a single file")
     }
     val programs = files.map { file ->
         Devkit.build(file, name ?: Devkit.discName(file), exec).also { report(file, it) }
     }
-    val disc = output ?: File(files[0].parentFile, files[0].nameWithoutExtension + ".adl")
+    val first = files.firstOrNull() ?: zips[0]
+    val disc = output ?: File(first.parentFile, first.nameWithoutExtension + "." + format.extension)
+    // A zip's contents go in the root, as on the disc it was made from.
+    val unzipped = zips.flatMap { RiscOsZip.read(it).entries }
     disc.absoluteFile.parentFile?.mkdirs()
-    disc.writeBytes(Devkit.disc(programs, Adfs.checkName(title), boot))
-    out("Wrote ${disc.path}: " + programs.joinToString(", ") { describe(it.file) })
+    disc.writeBytes(Devkit.disc(programs, Adfs.checkName(title), boot, format, unzipped))
+    val contents = programs.map { describe(it.file) } + unzipped.map { if (it is AdfsDirectory) it.name + "/" else describe(it as AdfsFile) }
+    out("Wrote ${disc.path}: " + contents.joinToString(", "))
 }
 
 private fun list(image: File, out: (String) -> Unit) {

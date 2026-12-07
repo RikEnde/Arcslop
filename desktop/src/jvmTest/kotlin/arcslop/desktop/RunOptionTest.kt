@@ -27,6 +27,28 @@ class RunOptionTest {
     }
 
     @Test
+    fun breakStopsAtALabelInTheProgram() {
+        val hello = File("../programs/hello.asm").takeIf { it.isFile } ?: File("programs/hello.asm")
+        val options = Options.parse(arrayOf(
+            "--run", hello.path, "--break", "loop", "--roms", roms.path, "--no-sound",
+        ))
+        val run = runHeadlessToBreakpoint(Roms.load(roms), options)
+        assertEquals("Breakpoint at &8010", run.stop)
+        val cpu = run.machine.cpu
+        assertEquals(0x8010, cpu.pc)
+        assertEquals('1'.code, cpu.register(1))
+        assertEquals(arcslop.cpu.Arm2.USER, cpu.mode)
+    }
+
+    @Test
+    fun breakTakesHexOrALabel() {
+        assertEquals(listOf(0x3800000, 0x8010), resolveBreakpoints(listOf("&3800000", "loop"), mapOf("loop" to 0x8010)))
+        assertEquals(listOf(0xADD), resolveBreakpoints(listOf("add"), emptyMap()))
+        assertEquals(listOf(0x8000), resolveBreakpoints(listOf("add"), mapOf("add" to 0x8000)))
+        assertFailsWith<IllegalArgumentException> { resolveBreakpoints(listOf("nowhere"), emptyMap()) }
+    }
+
+    @Test
     fun runTakesNoOtherDiscOrText() {
         assertFailsWith<IllegalArgumentException> { Options.parse(arrayOf("--run", "a.bas", "--type", "x")) }
         assertEquals("cat\n", Options.parse(arrayOf("--type", "cat\\n")).typeText)

@@ -32,8 +32,20 @@ class AdfsDirectory(override val name: String, val entries: List<AdfsEntry>) : A
 /** A whole disc: its name, the boot option (`*Opt 4`) and the root directory. */
 class AdfsDisc(val name: String, val root: AdfsDirectory, val bootOption: Int = 0)
 
+/** The floppy formats the devkit writes, with their image files' size and usual extension. */
+enum class AdfsFormat(val imageSize: Int, val extension: String) {
+    /** 640K, old map and directories: what ADFS on a BBC Master also reads. */
+    L(Adfs.IMAGE_SIZE, "adl"),
+
+    /** 800K, new map and directories: RISC OS's own floppy format. */
+    E(AdfsE.IMAGE_SIZE, "adf"),
+}
+
 /**
- * ADFS L-format discs (640K: 80 tracks, 2 sides, 16 sectors of 256 bytes),
+ * ADFS discs: L format here, and E format (see [AdfsE]) through [write] and
+ * [read].
+ *
+ * L-format discs (640K: 80 tracks, 2 sides, 16 sectors of 256 bytes),
  * with the old free space map and old ("Hugo") directories, which RISC OS
  * 3.11 reads and writes like any other floppy. The layout and check bytes
  * are what RISC OS itself writes when it formats a disc and saves to it.
@@ -94,8 +106,11 @@ object Adfs {
         return name
     }
 
-    /** [disc] as an `.adl` image. */
-    fun write(disc: AdfsDisc): ByteArray = interleave(writeLogical(disc))
+    /** [disc] as an image: `.adl` for [AdfsFormat.L], `.adf` for [AdfsFormat.E]. */
+    fun write(disc: AdfsDisc, format: AdfsFormat = AdfsFormat.L): ByteArray = when (format) {
+        AdfsFormat.L -> interleave(writeLogical(disc))
+        AdfsFormat.E -> AdfsE.write(disc)
+    }
 
     /** [disc] in sector order (side 0, then side 1). */
     fun writeLogical(disc: AdfsDisc): ByteArray {
@@ -168,8 +183,11 @@ object Adfs {
         return image
     }
 
-    /** Reads an `.adl` image. @throws IllegalArgumentException if it isn't an ADFS L disc. */
-    fun read(image: ByteArray): AdfsDisc = readLogical(deinterleave(image))
+    /** Reads an L (`.adl`) or E (`.adf`) image, told apart by size. @throws IllegalArgumentException if it isn't one. */
+    fun read(image: ByteArray): AdfsDisc = when (image.size) {
+        AdfsE.IMAGE_SIZE -> AdfsE.read(image)
+        else -> readLogical(deinterleave(image))
+    }
 
     fun readLogical(image: ByteArray): AdfsDisc {
         require(image.size == IMAGE_SIZE) { "An L-format disc is $IMAGE_SIZE bytes, not ${image.size}" }
@@ -252,7 +270,7 @@ object Adfs {
         }
     }
 
-    private fun writeTerminated(bytes: ByteArray, offset: Int, text: String, size: Int) {
+    internal fun writeTerminated(bytes: ByteArray, offset: Int, text: String, size: Int) {
         val t = text.take(size)
         for ((i, c) in t.withIndex()) bytes[offset + i] = c.code.toByte()
         if (t.length < size) bytes[offset + t.length] = 0x0D
@@ -270,10 +288,11 @@ object Adfs {
 
     /**
      * A directory's check byte: the entries, a word at a time and then byte
-     * by byte, and the tail from &4CC, each folded in with a 13-bit rotate;
-     * then the four bytes of the result exclusive-ORed together.
+     * by byte, and the tail from [tailFrom] (&4CC in an old directory) to
+     * [tailTo], each folded in with a 13-bit rotate; then the four bytes of
+     * the result exclusive-ORed together.
      */
-    internal fun directoryCheck(bytes: ByteArray, entries: Int): Int {
+    internal fun directoryCheck(bytes: ByteArray, entries: Int, tailFrom: Int = 0x4CC, tailTo: Int = 0x4FC): Int {
         val end = 5 + ENTRY_SIZE * entries
         var acc = 0
         var i = 0
@@ -285,19 +304,19 @@ object Adfs {
             acc = acc.rotateRight(13) xor (bytes[i].toInt() and 0xFF)
             i++
         }
-        i = 0x4CC
-        while (i < 0x4FC) {
+        i = tailFrom
+        while (i < tailTo) {
             acc = acc.rotateRight(13) xor getInt(bytes, i, 4)
             i += 4
         }
         return (acc xor (acc ushr 8) xor (acc ushr 16) xor (acc ushr 24)) and 0xFF
     }
 
-    private fun putInt(bytes: ByteArray, offset: Int, value: Int, size: Int) {
+    internal fun putInt(bytes: ByteArray, offset: Int, value: Int, size: Int) {
         for (i in 0 until size) bytes[offset + i] = (value ushr (8 * i)).toByte()
     }
 
-    private fun getInt(bytes: ByteArray, offset: Int, size: Int): Int {
+    internal fun getInt(bytes: ByteArray, offset: Int, size: Int): Int {
         var value = 0
         for (i in 0 until size) value = value or ((bytes[offset + i].toInt() and 0xFF) shl (8 * i))
         return value

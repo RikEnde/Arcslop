@@ -49,6 +49,7 @@ class Typist {
         class Text(val char: Char) : Item
         class Keys(val keys: List<ArcKey>, val holdTicks: Long) : Item
         class Wait(val ticks: Long) : Item
+        class Action(val run: (ArcMachine) -> Unit) : Item
     }
 
     private val pending = ArrayDeque<Item>()
@@ -81,6 +82,11 @@ class Typist {
         pending += Item.Wait(ticks)
     }
 
+    /** Run [action] on the machine when the typing gets here. */
+    fun enqueueAction(action: (ArcMachine) -> Unit) {
+        pending += Item.Action(action)
+    }
+
     fun cancel(machine: ArcMachine) {
         pending.clear()
         release(machine)
@@ -97,6 +103,7 @@ class Typist {
         }
         when (val item = pending.removeFirstOrNull() ?: return) {
             is Item.Wait -> nextAt = now + item.ticks
+            is Item.Action -> item.run(machine)
             is Item.Keys -> press(machine, item.keys, item.holdTicks)
             is Item.Text -> {
                 if (machine.keyboard.leds and Keyboard.CAPS_LED != 0) {

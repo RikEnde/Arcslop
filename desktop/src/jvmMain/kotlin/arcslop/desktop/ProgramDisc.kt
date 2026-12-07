@@ -4,6 +4,7 @@
 package arcslop.desktop
 
 import arcslop.archimedes.FloppyDisc
+import arcslop.devkit.Adfs
 import arcslop.devkit.Devkit
 import arcslop.devkit.Program
 import java.io.File
@@ -14,7 +15,24 @@ import java.io.File
  * fresh disc of its own.
  */
 object ProgramDisc {
-    class Built(val disc: FloppyDisc, val program: Program)
+    class Built(val disc: FloppyDisc, val program: Program) {
+        /** The program's labels: its symbols that point into its code, for the debugger. */
+        val labels: Map<String, Int>
+            get() {
+                val file = program.file
+                // A typed file's load address holds its type and date; Absolute code runs at &8000.
+                val start = when (file.type) {
+                    null -> file.load
+                    Adfs.TYPE_ABSOLUTE -> ABSOLUTE_START
+                    else -> return emptyMap()
+                }
+                val code = start until start + file.data.size
+                return program.symbols.filterValues { it in code }
+            }
+    }
+
+    /** Where RISC OS loads and runs an Absolute file. */
+    const val ABSOLUTE_START = 0x8000
 
     fun isSource(file: File): Boolean = file.extension.lowercase() in Devkit.SOURCE_EXTENSIONS
 

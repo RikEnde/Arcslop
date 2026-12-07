@@ -1,6 +1,8 @@
 REM Mandelbrot: the Mandelbrot set in MODE 9 (320 x 256, 16 colours).
-REM It uses integers, not floating point: numbers are in fixed point, with
-REM 12 bits of fraction (4096 is 1.0), which BASIC V works out far faster.
+REM It uses integers in fixed point, with 12 bits of fraction (4096 is 1.0),
+REM the same sums as mandelbrot.asm. On an A310 that takes 217 seconds; the
+REM same program with floating point takes 238, as BASIC V's own floating
+REM point is quick, and the ARM code takes 19.
 REM The set is the same above and below the real axis, so each point is
 REM worked out once and drawn twice.
 REM Run with: ./run.sh --run programs/mandelbrot.bas

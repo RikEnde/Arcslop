@@ -9,6 +9,8 @@ import arcslop.archimedes.ArcMachine
 import arcslop.archimedes.FloppyDisc
 import arcslop.archimedes.Typist
 import arcslop.archimedes.Vidc
+import arcslop.debugger.DebugSession
+import arcslop.debugger.DebugTarget
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -49,6 +51,9 @@ class Emulator(
         fun discSaveFailed(drive: Int, file: File, error: IOException) {}
 
         fun pausedChanged(paused: Boolean) {}
+
+        /** Called on the emulation thread when the debugger stops the machine. */
+        fun debuggerStopped() {}
     }
 
     private class Slot(val disc: FloppyDisc, var file: File?, var saved: Long)
@@ -69,6 +74,19 @@ class Emulator(
     private var cmosDirtySince = -1L
     private var deleteHeldUntil = -1L
     private val typist = Typist()
+
+    /** Breakpoints, stepping and snapshots; only the emulation thread touches it. */
+    private val debug = DebugSession({ machine.memc.peekWord(it) }, { machine.memc.frozenView() })
+
+    /** The frame under way, if the debugger stopped the machine partway through it. */
+    private var frameUnderWay: Frame? = null
+
+    /** For the debugger window: its requests reach [debug] through the command queue. */
+    val debugTarget: DebugTarget = debug.target(
+        post = { block -> post { block() } },
+        cpu = { machine.cpu },
+        setPaused = { paused = it },
+    )
 
     @Volatile private var running = false
     @Volatile var paused = false
@@ -141,6 +159,18 @@ class Emulator(
      */
     fun typeAtCommandLine(text: String) = post { typeAtCommandLine(typist, it, text) }
 
+    /**
+     * Like [typeAtCommandLine], and sets [breakpoints] once the command line
+     * is open: Wimp tasks share the application space at &8000, so a breakpoint
+     * there set any earlier would stop in another task.
+     */
+    fun typeAtCommandLine(text: String, breakpoints: List<Int>) = post { machine ->
+        typeAtCommandLine(typist, machine, text) { for (address in breakpoints) debug.debugger.setBreakpoint(address) }
+    }
+
+    /** Set or clear a breakpoint, as for --break; the debugger window has [debugTarget]. */
+    fun setBreakpoint(address: Int, on: Boolean) = debugTarget.setBreakpoint(address, on)
+
     /** Type [text] now, as if at the keyboard. */
     fun type(text: String) = post { typist.enqueue(text) }
 
@@ -155,6 +185,7 @@ class Emulator(
         machine = createMachine(cmos).also { fresh ->
             for (drive in slots.indices) fresh.fdc.drives[drive] = slots[drive]?.disc
         }
+        frameUnderWay = null
         startMachine()
         paused = false
     }
@@ -255,7 +286,9 @@ class Emulator(
             if (isPaused != reportedPaused) {
                 reportedPaused = isPaused
                 listener.pausedChanged(isPaused)
+                debug.pausedChanged(isPaused)
             }
+            debug.tick(machine.cpu, isPaused, frameCount)
             if (isPaused) {
                 Thread.sleep(10)
                 paceStart = System.nanoTime()
@@ -284,17 +317,43 @@ class Emulator(
         }
     }
 
-    /** Runs one frame and publishes the picture; returns the elapsed ticks. */
+    /**
+     * Runs one frame and publishes the picture, or runs until the debugger
+     * stops the machine partway through; returns the elapsed ticks. A frame the
+     * debugger stopped is finished on the next call.
+     */
     private fun runFrame(): Long {
         val machine = machine
-        typist.update(machine)
-        val elapsed = runFrame(machine)
+        val frame = frameUnderWay ?: Frame(machine.clock.ticks).also { typist.update(machine) }
+        val before = machine.clock.ticks
+        val cpu = machine.cpu
+        val debug = debug
+        val finished = runFrame(machine, frame, { debug.shouldStop(cpu) }, { debug.stepped(cpu) })
+        if (!finished) {
+            frameUnderWay = frame
+            paused = true
+            // Show the picture as far as it has got.
+            publish(machine)
+            listener.debuggerStopped()
+            return machine.clock.ticks - before
+        }
+        frameUnderWay = null
+        val elapsed = machine.clock.ticks - before
+        publish(machine)
+        listener.frameReady(++frameCount)
+        housekeeping(machine)
+        return elapsed
+    }
+
+    private fun publish(machine: ArcMachine) {
         synchronized(frameLock) {
             machine.vidc.pixels.copyInto(published)
             frameWidth = machine.vidc.frameWidth
             frameHeight = machine.vidc.frameHeight
         }
-        listener.frameReady(++frameCount)
+    }
+
+    private fun housekeeping(machine: ArcMachine) {
         if (deleteHeldUntil in 0..machine.clock.ticks) {
             deleteHeldUntil = -1
             machine.keyboard.release(ArcKey.DELETE)
@@ -318,7 +377,11 @@ class Emulator(
                 cmosDirtySince = -1
             }
         }
-        return elapsed
+    }
+
+    /** A frame under way: when it started, and the flyback count to wait past. */
+    class Frame(val start: Long) {
+        var frames = -1L
     }
 
     companion object {
@@ -331,15 +394,36 @@ class Emulator(
          * so at 50 Hz each frame is one field; never more than 40 ms.
          */
         fun runFrame(machine: ArcMachine): Long {
-            val start = machine.clock.ticks
-            var frames = -1L
+            val frame = Frame(machine.clock.ticks)
+            runFrame(machine, frame)
+            return machine.clock.ticks - frame.start
+        }
+
+        /**
+         * Runs [frame] to its end, as above, asking [shouldStop] before each
+         * step and telling [stepped] after: for a debugger. True means the
+         * frame is done; false means [shouldStop] stopped it, and the same
+         * [frame] can be run on later.
+         */
+        fun runFrame(
+            machine: ArcMachine,
+            frame: Frame,
+            shouldStop: (() -> Boolean)? = null,
+            stepped: () -> Unit = {},
+        ): Boolean {
             while (true) {
-                val elapsed = machine.clock.ticks - start
+                val elapsed = machine.clock.ticks - frame.start
                 if (elapsed >= MIN_FRAME_TICKS) {
-                    if (frames < 0) frames = machine.vidc.frames else if (machine.vidc.frames != frames) return elapsed
+                    if (frame.frames < 0) frame.frames = machine.vidc.frames else if (machine.vidc.frames != frame.frames) return true
                 }
-                if (elapsed >= MAX_FRAME_TICKS) return elapsed
-                machine.step()
+                if (elapsed >= MAX_FRAME_TICKS) return true
+                if (shouldStop != null) {
+                    if (shouldStop()) return false
+                    machine.step()
+                    stepped()
+                } else {
+                    machine.step()
+                }
             }
         }
 

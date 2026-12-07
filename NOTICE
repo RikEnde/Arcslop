@@ -11,11 +11,16 @@ Beebslop's devkit (with BASIC V's binary numbers and shifts added), and
 BasicTokeniser.kt, Assembler.kt (its passes and statement handling),
 Devkit.kt and archimedes/.../Typist.kt are adapted from Beebslop's
 BasicTokeniser.kt, Assembler.kt, Devkit.kt and Typist.kt, under the same
+license. The debugger module and cpu/.../Debugger.kt are adapted from
+Beebslop's (originally Elkslop's) debugger for the 6502, under the same
 license.
 
 The RISC OS 3.11 ROM image (roms/riscos311.rom) is copyright Acorn Computers
 Ltd and is included without a licence; it is not covered by the BSD License.
 See LICENSES/LicenseRef-Acorn-ROM.txt.
+
+The app icon (desktop/.../AppIcon.kt) draws the A of the Archimedes logo, a
+trademark of Acorn Computers Ltd; Arcslop is not connected with its owners.
 
 ------------------------------------------------------------------------------
 Gradle wrapper (gradlew, gradlew.bat, gradle/wrapper/):

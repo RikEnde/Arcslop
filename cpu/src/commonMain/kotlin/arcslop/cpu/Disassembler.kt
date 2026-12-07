@@ -7,12 +7,14 @@ package arcslop.cpu
  * ARM2 disassembly in the syntax of Acorn's assemblers and BASIC V: `MOVS PC,R14`,
  * `LDMFD R13!,{R0-R3,PC}^`, `SWI &4001F`, hex with `&`.
  *
- * It reads memory through [peek], which must have no side effects, and can
- * name addresses with [names] (for example SWI numbers or I/O registers).
+ * It reads memory through [peek], a word at a time, which must have no side
+ * effects. [swiNames] names SWI numbers, and [labels] the addresses that
+ * branches and PC-relative loads go to.
  */
 class Disassembler(
     private val peek: (Int) -> Int,
     private val swiNames: (Int) -> String? = { null },
+    private val labels: (Int) -> String? = { null },
 ) {
     /** A listing from [start] to [end] inclusive, one word a line: `03800000  EA00010E  B &3800440`. */
     fun listing(start: Int, end: Int): String = buildString {
@@ -25,7 +27,18 @@ class Disassembler(
         }
     }.trimEnd()
 
-    fun disassemble(instruction: Int, address: Int): String = Companion.disassemble(instruction, address, swiNames)
+    fun disassemble(instruction: Int, address: Int): String = Companion.disassemble(instruction, address, swiNames, labels)
+
+    /** The instruction at [address]. */
+    fun instruction(address: Int): DisassembledInstruction {
+        val a = address and Arm2.PC_MASK
+        val word = peek(a)
+        return DisassembledInstruction(a, word, disassemble(word, a), target(word, a))
+    }
+
+    /** [count] instructions from [address] on. */
+    fun instructions(address: Int, count: Int): List<DisassembledInstruction> =
+        (0 until count).map { instruction(address + 4 * it) }
 
     companion object {
         private val CONDITIONS = listOf("EQ", "NE", "CS", "CC", "MI", "PL", "VS", "VC", "HI", "LS", "GE", "LT", "GT", "LE", "", "NV")
@@ -39,7 +52,24 @@ class Disassembler(
 
         private fun hex(value: Int): String = "&" + value.toUInt().toString(16).uppercase()
 
-        fun disassemble(instruction: Int, address: Int, swiNames: (Int) -> String? = { null }): String {
+        /** Where [instruction] at [address] branches or loads from, PC-relative; null for anything else. */
+        fun target(instruction: Int, address: Int): Int? = when ((instruction ushr 25) and 7) {
+            5 -> (address + 8 + ((instruction shl 8) shr 6)) and 0x03FFFFFC
+            2 -> if ((instruction ushr 16) and 0xF == 15 && instruction and (1 shl 24) != 0 && instruction and (1 shl 21) == 0) {
+                val offset = instruction and 0xFFF
+                (address + 8 + if (instruction and (1 shl 23) != 0) offset else -offset) and 0x03FFFFFF
+            } else {
+                null
+            }
+            else -> null
+        }
+
+        fun disassemble(
+            instruction: Int,
+            address: Int,
+            swiNames: (Int) -> String? = { null },
+            labels: (Int) -> String? = { null },
+        ): String {
             val condition = CONDITIONS[instruction ushr 28]
             return when ((instruction ushr 25) and 7) {
                 0 -> when {
@@ -48,12 +78,12 @@ class Disassembler(
                     else -> dataProcessing(instruction, condition)
                 }
                 1 -> dataProcessing(instruction, condition)
-                2 -> transfer(instruction, condition, address)
-                3 -> if (instruction and 0x10 != 0) undefined(instruction) else transfer(instruction, condition, address)
+                2 -> transfer(instruction, condition, address, labels)
+                3 -> if (instruction and 0x10 != 0) undefined(instruction) else transfer(instruction, condition, address, labels)
                 4 -> block(instruction, condition)
                 5 -> {
                     val target = (address + 8 + ((instruction shl 8) shr 6)) and 0x03FFFFFC
-                    (if (instruction and (1 shl 24) != 0) "BL" else "B") + condition + " " + hex(target)
+                    (if (instruction and (1 shl 24) != 0) "BL" else "B") + condition + " " + (labels(target) ?: hex(target))
                 }
                 6 -> "LDC/STC" + condition + " (coprocessor)"
                 else -> if (instruction and (1 shl 24) != 0) {
@@ -115,7 +145,7 @@ class Disassembler(
             return if (instruction and (1 shl 21) != 0) "MLA$condition$s $rd,$rm,$rs,$rn" else "MUL$condition$s $rd,$rm,$rs"
         }
 
-        private fun transfer(instruction: Int, condition: String, address: Int): String {
+        private fun transfer(instruction: Int, condition: String, address: Int, labels: (Int) -> String?): String {
             val load = instruction and (1 shl 20) != 0
             val byte = if (instruction and (1 shl 22) != 0) "B" else ""
             val pre = instruction and (1 shl 24) != 0
@@ -130,7 +160,8 @@ class Disassembler(
             if (instruction and (1 shl 25) == 0) {
                 val offset = instruction and 0xFFF
                 if (rnIndex == 15 && pre && !writeBack) {
-                    return "$name $rd,${hex((address + 8 + if (up) offset else -offset) and 0x03FFFFFF)}"
+                    val target = (address + 8 + if (up) offset else -offset) and 0x03FFFFFF
+                    return "$name $rd,${labels(target) ?: hex(target)}"
                 }
                 val offsetText = if (offset == 0) "" else ",#$sign${hex(offset)}"
                 return if (pre) "$name $rd,[$rn$offsetText]${if (writeBack) "!" else ""}" else "$name $rd,[$rn]$offsetText"
@@ -177,4 +208,9 @@ class Disassembler(
             return parts.joinToString(",")
         }
     }
+}
+
+/** One instruction: its [address], the [word], its [text], and where it branches or loads from, if it does. */
+data class DisassembledInstruction(val address: Int, val word: Int, val text: String, val target: Int?) {
+    override fun toString(): String = hex8(address) + "  " + hex8(word) + "  " + text
 }

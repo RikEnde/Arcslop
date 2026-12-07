@@ -246,7 +246,31 @@ class Memc(ramSize: Int, rom: ByteArray, private val clock: ArcClock) : ArmBus {
     private fun byteOf(word: Int, address: Int): Int = (word ushr ((address and 3) * 8)) and 0xFF
 
     /** A debugger's read of the word at logical or physical [address]: no aborts, no side effects. */
-    fun peekWord(address: Int): Int {
+    fun peekWord(address: Int): Int = peek(address, ram, pages, romAtZero, pageSize, rowLow, rowHigh)
+
+    /**
+     * A copy of RAM and the page table as they are now, read as [peekWord]
+     * reads: for a debugger on another thread, which mustn't see the machine
+     * change under it. ROM and the I/O space read as they would live (I/O as 0).
+     */
+    fun frozenView(): (Int) -> Int {
+        val ram = ram.copyOf()
+        val pages = pages.copyOf()
+        val romAtZero = romAtZero
+        val pageSize = pageSize
+        // The tables are replaced, never changed, when the page size changes.
+        val rowLow = rowLow
+        val rowHigh = rowHigh
+        return { address -> peek(address, ram, pages, romAtZero, pageSize, rowLow, rowHigh) }
+    }
+
+    private fun peek(
+        address: Int, ram: IntArray, pages: IntArray, romAtZero: Boolean, pageSize: Int, rowLow: IntArray, rowHigh: IntArray,
+    ): Int {
+        fun ramWord(physical: Int): Int {
+            val index = if (rowColumn) (rowLow[physical and 0xFFF] or rowHigh[(physical ushr 12) and 0xFFF]) and rowMask else physical and rowMask
+            return ram[index ushr 2]
+        }
         val a = address and 0x3FFFFFC
         return when {
             a < LOGICAL_TOP -> when {

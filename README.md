@@ -19,6 +19,7 @@ plays sound.
 ./run.sh --run programs/hello.asm      # the same for ARM assembler
 ./run.sh --screenshot desktop.png      # no window: boot, save a PNG, exit
 ./run.sh --disassemble 3800000-3800040 # no window: boot, then list ARM code
+./run.sh --run programs/hello.asm --break loop   # stop at a label, in the debugger
 ./run.sh --help
 ```
 
@@ -37,8 +38,9 @@ runs it. It needs a JDK 17 or newer: `$JAVA_HOME`, else `.tools/jdk`, else
 | `--run FILE` | Build a source onto a disc in drive 0, then at the desktop open the command line and run it |
 | `--type TEXT` | At the desktop, open the command line (F12) and type TEXT; `\n` starts a new line |
 | `--screenshot FILE` | Run without a window, save a PNG of the picture, then exit |
-| `--seconds N` | Seconds to run before the screenshot or listing (default: 25; longer if `--run` or `--type` is still typing) |
+| `--seconds N` | Seconds to run before the screenshot or listing (default: 25; longer if `--run` or `--type` is still typing, and with `--break` at least 10 more after it) |
 | `--disassemble A-B` | Run without a window, then list the code from hex address A to B |
+| `--break ADDR` | Stop at ADDR and open the debugger; repeat for more. ADDR is hex, or a label in the `--run` program. With `--run` or `--type` it is set once the command line opens. Without a window (with `--disassemble` or `--screenshot`), the run ends there and the registers are printed |
 | `--no-sound` | Run without sound |
 
 Click the picture to give the mouse to the Archimedes: the left button is
@@ -50,11 +52,53 @@ is BREAK and Option/Alt is ALT. F12 at the desktop opens a command line.
 has Paste as Typing; **Disc** has Run Program (Cmd+R), which builds a source
 and runs it as `--run` does, and inserts, makes, ejects, write-protects and
 saves the discs in drives 0 and 1 (a disc loaded from a writable file is saved
-back when the drive motor stops; Insert Disc also takes a source); **Keys** has
-keys a host keyboard lacks; **View** sets the size.
+back when the drive motor stops; Insert Disc also takes a source); **Debug**
+opens the debugger; **Keys** has keys a host keyboard lacks; **View** sets the
+size.
 
 The first run starts with blank CMOS RAM, so Arcslop holds DELETE at power-on
 and RISC OS writes its default configuration.
+
+### Debugger
+
+**Debug > Debugger...** (Cmd+B on macOS, Ctrl+Shift+B elsewhere) opens a
+window on the running machine. It shows:
+
+- the code around the PC, with SWI names (`SWI OS_WriteC`) and labels;
+- R0-R14, the PC and the flags of the current mode;
+- R13 and R14 of every mode, and FIQ's own R8-R12;
+- the stack upwards from R13, the breakpoints, and a memory dump.
+
+While the machine runs they update ten times a second, from a copy of memory
+made on the emulation thread. When it stops, the code follows the PC.
+
+| Key | Action |
+|---|---|
+| F5 | Continue |
+| F6 | Pause |
+| F7 | Step into: one instruction, or into an exception handler |
+| F8 | Step over: a `BL`, a `SWI`, or a call made by `MOV R14,PC` and a jump, runs whole; interrupts on the way run to their return |
+| Shift+F8 | Step out: run until the routine or handler returns |
+| F9 | Toggle the breakpoint on the selected line |
+
+These keys work in the debugger window; in the main window they are still the
+Archimedes' function keys. On macOS, hold Fn for them if they control the Mac.
+
+Click a line's left edge, or double-click it, to toggle its breakpoint. Right-click
+for Run to Here, and to show the code or memory a branch or load points at. **Go
+to** and the memory address take hex, a label, or a register (`R13`, `PC`).
+Closing the window stops the updates; breakpoints stay set. **Debug > Break into
+Debugger** pauses the machine and opens the window.
+
+The ARM has no call or return instructions, so stepping goes by the idioms:
+a return writes the PC from R14 (`MOV PC,R14`, `MOVS PC,R14`,
+`SUBS PC,R14,#4`), loads it with `LDM`, or pops it with `LDR PC,[R13],#4`.
+Code that returns some other way, such as through a jump table, can make step
+out run on to the next breakpoint.
+
+Wimp tasks all run at &8000, swapped in turn, so a breakpoint in application
+space can stop in whichever task is there. `--break` with `--run` waits until
+the command line is open, when only the program will run there.
 
 ## Programs
 
@@ -77,12 +121,43 @@ To make disc images to keep, or to use on another emulator or a real machine:
 [`programs/README.md`](programs/README.md) describes the BASIC and assembler
 syntax and the devkit's own options.
 
+## Discs
+
+`discs/hello.adl` is a disc made by the devkit, with `programs/helloworld.bas`
+on it as `Hello`. Run `./run.sh --disc discs/hello.adl` and then, at the F12
+command line, `Run ADFS::0.Hello`, or double-click it in the filer. Rebuild it
+with `./gradlew :devkit:run --args="programs/helloworld.bas --name Hello --title Hello -o discs/hello.adl"`.
+
+### The Apps discs
+
+RISC OS 3.11 machines came with two Applications discs: Draw's and Paint's
+examples, !Alarm, !Calc, !Chars, !Help, !Maestro, games such as !Patience,
+the printer drivers, fonts and more. RISCOS Ltd (now 3QD Developments) offers
+them as zips in <https://www.riscos.com/ftp_space/310/index.htm>, for
+personal use on an emulator only: they may not be passed on, so `discs/` is
+ignored by git and the images have to be built on each machine.
+
+```sh
+mkdir -p build/riscos-apps && cd build/riscos-apps
+curl -O https://www.riscos.com/ftp_space/310/files/app1.zip \
+     -O https://www.riscos.com/ftp_space/310/files/app2.zip
+cd ../..
+./gradlew :devkit:run --args="--zip build/riscos-apps/app1.zip --format E --title Apps1 -o discs/apps1.adf"
+./gradlew :devkit:run --args="--zip build/riscos-apps/app2.zip --format E --title Apps2 -o discs/apps2.adf"
+./gradlew :desktop:run --args="--disc discs/apps1.adf"
+```
+
+Apps 1 needs the 800K E format. Open the drive from the icon bar and
+double-click an application. At the F12 command line, start one with
+`*WimpTask Run ADFS::0.!Patience` (a plain `Run` says the Wimp is active).
+
 ## What is emulated
 
 | Part | File | Notes |
 |---|---|---|
 | ARM2 | `cpu/.../Arm2.kt` | 26-bit, all four modes and banked registers, MUL/MLA, aborts; S/N/I cycle timing at 8 MHz. No SWP or coprocessors, as on the ARM2 |
 | Disassembler | `cpu/.../Disassembler.kt` | Acorn syntax |
+| Debugger | `cpu/.../Debugger.kt`, `debugger/` | Breakpoints and stepping for any ARM2 machine; the Swing window |
 | MEMC1a | `archimedes/.../Memc.kt` | Page table (CAM) and protection levels, 512K-4M RAM, ROM at 0 after reset, video, cursor and sound DMA |
 | IOC | `archimedes/.../Ioc.kt` | Timers, IRQ/FIQ, the keyboard serial link, I2C, the peripheral banks; no podules |
 | VIDC1a | `archimedes/.../Vidc.kt` | Line-based picture, 1-8 bpp, cursor, logarithmic stereo sound |
@@ -96,9 +171,16 @@ nothing holds it back.
 ## Build and test
 
 ```sh
-./gradlew :cpu:jvmTest :archimedes:jvmTest :devkit:jvmTest :desktop:jvmTest
+./gradlew :cpu:jvmTest :archimedes:jvmTest :debugger:jvmTest :devkit:jvmTest :desktop:jvmTest
 ./gradlew :desktop:fatJar     # build arcslop.jar
+./gradlew :desktop:packageDmg # macOS installer: desktop/build/jpackage/dmg/Arcslop-1.0.0.dmg
+./gradlew :desktop:packageApp # just the app (Arcslop.app on macOS), on any OS
 ```
+
+The packages, built by jpackage from the JDK that runs Gradle, carry their own
+Java runtime and `discs/hello.adl`; the Apps discs stay out, as they may not
+be passed on. They aren't signed, so macOS asks before opening the app the
+first time (Control-click it and choose Open).
 
 The ROM tests boot RISC OS headless: to the desktop, with DELETE held to reset
 the CMOS RAM, and with a blank disc that is formatted (`*Format 0 L`) and
@@ -123,6 +205,13 @@ Beebslop's devkit, rewritten for BASIC V, the ARM and ADFS.
 - `Adfs.kt`: writes and reads ADFS L-format (640K) discs with the old map and
   old directories, matching byte for byte what RISC OS writes, check bytes
   included.
+- `AdfsE.kt`: E-format (800K) discs, with the new map (fragments, zone check)
+  and the new "Nick" directories. A blank disc matches what `*Format 0 E`
+  writes; RISC OS's `*CheckMap` passes the devkit's discs.
+- `RiscOsZip.kt` (JVM): zips made on RISC OS, such as by SparkFS, read with
+  each file's type, date and attributes from the Acorn extra field. It reads
+  the zip itself, as SparkFS's field claims more bytes than it holds and Java
+  refuses it.
 - `Devkit.kt` (JVM): the `devkit` command line behind `:devkit:run` and
   `:devkit:buildPrograms`.
 
@@ -134,7 +223,7 @@ The tests check the keyword table against the ROM, and the assembler against
 the disassembler. Against the real ROM, they type a program that uses every
 tokeniser rule into BASIC and compare what BASIC stores with the tokeniser's
 output byte for byte. They also run BASIC and machine code from the devkit's
-discs, and read back the files those programs write.
+discs (L and E format), and read back the files those programs write.
 
 ## Licence
 

@@ -77,6 +77,78 @@ class AdfsTest {
     }
 
     @Test
+    fun aBlankEDiscIsWhatRiscOsFormats() {
+        // The first 4K of the disc RISC OS 3.11 wrote with *Format 0 E, disc name 00_00_Wed:
+        // the map, its copy and the root directory.
+        val map = listOf(0x78, 0x18, 0x82, 0xFF, 0x0A, 0x05, 0x02, 0x02, 0x0F, 0x07, 0x01)
+        val record = listOf(0x01, 0x20, 0x05, 0x03, 0x02)
+        val size = listOf(0x80, 0x0C, 0x00, 0x29, 0x0A) + ascii("00_00_Wed ")
+        val expected = bytes(
+            4096,
+            0 to map, 0xD to record, 0x15 to size, 0x40 to listOf(2), 0x43 to listOf(0x80), 0x35F to listOf(0x80),
+            0x400 to map, 0x40D to record, 0x415 to size, 0x440 to listOf(2), 0x443 to listOf(0x80), 0x75F to listOf(0x80),
+            0x801 to ascii("Nick"),
+            0xFDA to listOf(3, 2, 0) + ascii("00_00_Wed") + listOf(0x0D),
+            0xFF0 to ascii("00_00_Wed") + listOf(0x0D, 0) + ascii("Nick") + listOf(0x90),
+        )
+        val disc = AdfsE.write(AdfsDisc("00_00_Wed", AdfsDirectory("00_00_Wed", emptyList())), id = 0x0A29)
+        assertEquals(AdfsE.IMAGE_SIZE, disc.size)
+        assertContentEquals(expected, disc.copyOf(4096))
+    }
+
+    @Test
+    fun anEDiscReadsBack() {
+        val small = ByteArray(300) { (it * 7).toByte() }
+        val big = ByteArray(5000) { it.toByte() }
+        val inner = ByteArray(1024) { 0x55 }
+        val disc = AdfsDisc(
+            "Apps",
+            AdfsDirectory(
+                "Apps",
+                listOf(
+                    Adfs.typedFile("Small", Adfs.TYPE_TEXT, small),
+                    AdfsFile("Big", 0x8000, 0x8000, big, Adfs.READ or Adfs.LOCKED),
+                    AdfsDirectory(
+                        "!App",
+                        listOf(
+                            Adfs.typedFile("!Run", 0xFEB, "Run <Obey\$Dir>.!RunImage".encodeToByteArray()),
+                            AdfsFile("Empty", 0, 0, ByteArray(0)),
+                            AdfsDirectory("Deeper", listOf(AdfsFile("Inner", 0, 0, inner))),
+                        ),
+                    ),
+                ),
+            ),
+            bootOption = 3,
+        )
+        val image = Adfs.write(disc, AdfsFormat.E)
+        assertEquals(AdfsFormat.E.imageSize, image.size)
+        assertContentEquals(image.copyOfRange(0, 1024), image.copyOfRange(1024, 2048), "the map's copy")
+        val read = Adfs.read(image)
+        assertEquals("Apps", read.name)
+        assertEquals(3, read.bootOption)
+        assertEquals(listOf("!App", "Big", "Small"), read.root.entries.map { it.name })
+        assertContentEquals(small, assertIs<AdfsFile>(read.root["Small"]).data)
+        val bigRead = assertIs<AdfsFile>(read.root["Big"])
+        assertContentEquals(big, bigRead.data)
+        assertEquals(Adfs.READ or Adfs.LOCKED, bigRead.attributes)
+        val app = assertIs<AdfsDirectory>(read.root["!App"])
+        assertEquals(0xFEB, assertIs<AdfsFile>(app["!Run"]).type)
+        assertEquals(0, assertIs<AdfsFile>(app["Empty"]).data.size)
+        val deeper = assertIs<AdfsDirectory>(app["Deeper"])
+        assertContentEquals(inner, assertIs<AdfsFile>(deeper["Inner"]).data)
+    }
+
+    @Test
+    fun anEDiscHoldsMoreThanAnL() {
+        val files = (1..7).map { AdfsFile("F$it", 0, 0, ByteArray(110_000)) }
+        val disc = AdfsDisc("Full", AdfsDirectory("Full", files))
+        assertFailsWith<IllegalArgumentException> { Adfs.write(disc, AdfsFormat.L) }
+        assertEquals(7, Adfs.read(Adfs.write(disc, AdfsFormat.E)).root.entries.size)
+        val tooMany = AdfsDisc("Full", AdfsDirectory("Full", files + AdfsFile("F8", 0, 0, ByteArray(110_000))))
+        assertFailsWith<IllegalArgumentException> { Adfs.write(tooMany, AdfsFormat.E) }
+    }
+
+    @Test
     fun badNamesAreRefused() {
         assertFailsWith<IllegalArgumentException> { Adfs.checkName("much too long") }
         assertFailsWith<IllegalArgumentException> { Adfs.checkName("a.b") }

@@ -4,8 +4,14 @@ Sources for the Archimedes, built by the devkit onto an ADFS disc.
 
 - `circles.bas`: BBC BASIC V graphics in MODE 12. `./run.sh --run programs/circles.bas`
 - `mandelbrot.bas`: the Mandelbrot set in MODE 9, in fixed-point integer
-  arithmetic; about 3½ minutes on an A310. `./run.sh --run programs/mandelbrot.bas`
+  arithmetic; 217 seconds on an A310 (238 with floating point instead).
+  `./run.sh --run programs/mandelbrot.bas`
+- `mandelbrot.asm`: the same sums, view and colours in ARM code; 19 seconds.
+  `./run.sh --run programs/mandelbrot.asm`
+- `helloworld.bas`: prints "Hello, world!". `./run.sh --run programs/helloworld.bas`
 - `hello.asm`: an Absolute file in ARM code that prints and counts. `./run.sh --run programs/hello.asm`
+- `noise.bas`: writes random words straight into screen memory, found with
+  `OS_ReadVduVariables`, until a key is pressed. `./run.sh --run programs/noise.bas`
 
 `./gradlew :devkit:buildPrograms` puts every `.bas` and `.asm` here on one
 disc, `programs/build/programs.adl`.
@@ -59,7 +65,11 @@ starts).
 
 ```
 Usage: devkit [options] FILE...
-  -o FILE         The disc image to write (default: the first file's name, .adl)
+  -o FILE         The disc image to write (default: the first file's name, with
+                  .adl or .adf for the format)
+  --format F      L: 640K, old map, .adl (the default); E: 800K, new map, .adf
+  --zip FILE      Put the contents of a zip made on RISC OS (such as by SparkFS)
+                  on the disc, keeping file types, dates and directories
   --name NAME     The name on disc, up to 10 characters (one file only)
   --exec ADDR     Where machine code starts: a label or hex address
   --title NAME    The disc's name (default: Arcslop)
@@ -71,5 +81,7 @@ Usage: devkit [options] FILE...
 
 Files that aren't sources go on the disc as they are: `NAME,xxx` gets file
 type `xxx`, as RISC OS names files on other systems; `.txt` is Text and
-anything else Data. The discs are L format (640K), which RISC OS 3.11 reads
-and writes, in `.adl` images with the sides interleaved track by track.
+anything else Data. The discs are L format (640K) by default, which RISC OS
+3.11 reads and writes, in `.adl` images with the sides interleaved track by
+track. `--format E` makes 800K discs with the new map, in `.adf` images, for
+more than fits on an L disc.

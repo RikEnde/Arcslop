@@ -9,3 +9,8 @@
 .DS_Store
 # The machine's CMOS RAM, saved between runs.
 cmos.bin
+# Disc images from riscos.com: licensed for personal use only, not to pass on.
+discs/*.adl
+discs/*.adf
+# Except our own, which can be shared.
+!discs/hello.adl
