@@ -48,6 +48,8 @@ class EmulatorWindow(private val roms: Roms, private val options: Options) {
     @Volatile private var discMotor = false
     @Volatile private var paused = false
     private val pauseItem = JCheckBoxMenuItem("Pause")
+    /** For games that read the mouse's movement: see [ScreenPanel.captureMouse]. */
+    private val captureItem = JCheckBoxMenuItem("Capture Mouse")
     /** The model running now; --ram only applies to the one it started as. */
     @Volatile private var model = options.model
     private var ramSize = options.ramSize
@@ -97,7 +99,10 @@ class EmulatorWindow(private val roms: Roms, private val options: Options) {
                 }
             },
         )
-        panel = ScreenPanel(emulator) { updateTitle() }
+        panel = ScreenPanel(emulator) { captured ->
+            SwingUtilities.invokeLater { captureItem.isSelected = captured }
+            updateTitle()
+        }
         panel.scale = options.scale
         for ((drive, file) in options.discs.withIndex()) if (file != null) insertDisc(drive, file)
         options.run?.let { runProgram(it, options.breakpoints) }
@@ -195,9 +200,9 @@ class EmulatorWindow(private val roms: Roms, private val options: Options) {
         }
         machine.add(models)
         machine.addSeparator()
-        machine.add(item("Release Mouse", KeyStroke.getKeyStroke(KeyEvent.VK_M, if (isMac) shortcut else shortcut or InputEvent.SHIFT_DOWN_MASK)) {
-            panel.releaseMouse()
-        })
+        captureItem.accelerator = KeyStroke.getKeyStroke(KeyEvent.VK_M, if (isMac) shortcut else shortcut or InputEvent.SHIFT_DOWN_MASK)
+        captureItem.addActionListener { if (captureItem.isSelected) panel.captureMouse() else panel.releaseMouse() }
+        machine.add(captureItem)
         val sound = JCheckBoxMenuItem("Sound", options.sound)
         sound.isEnabled = options.sound
         sound.addActionListener { emulator.volume = if (sound.isSelected) 1f else 0f }
@@ -386,8 +391,7 @@ class EmulatorWindow(private val roms: Roms, private val options: Options) {
         if (leds and 1 != 0) parts += "[CAPS]"
         if (discMotor) parts += "[DISC]"
         if (paused) parts += "[PAUSED]"
-        val release = if (isMac) "Cmd+M" else "Ctrl+Shift+M"
-        parts += if (panel.captured) "($release releases the mouse)" else "(click to use the mouse)"
+        if (panel.captured) parts += "(${if (isMac) "Cmd+M" else "Ctrl+Shift+M"} releases the mouse)"
         frame.title = parts.joinToString(" ")
     }
 
