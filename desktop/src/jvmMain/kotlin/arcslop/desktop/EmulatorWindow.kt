@@ -4,6 +4,8 @@
 package arcslop.desktop
 
 import arcslop.archimedes.ArcKey
+import arcslop.archimedes.ArcModel
+import arcslop.archimedes.HardDisc
 import arcslop.archimedes.FloppyDisc
 import arcslop.debugger.DebuggerWindow
 import arcslop.devkit.Swis
@@ -28,6 +30,8 @@ import javax.swing.JFrame
 import javax.swing.JMenu
 import javax.swing.JMenuBar
 import javax.swing.JMenuItem
+import javax.swing.JRadioButtonMenuItem
+import javax.swing.ButtonGroup
 import javax.swing.JOptionPane
 import javax.swing.KeyStroke
 import javax.swing.SwingUtilities
@@ -44,6 +48,12 @@ class EmulatorWindow(private val roms: Roms, private val options: Options) {
     @Volatile private var discMotor = false
     @Volatile private var paused = false
     private val pauseItem = JCheckBoxMenuItem("Pause")
+    /** The model running now; --ram only applies to the one it started as. */
+    @Volatile private var model = options.model
+    private var ramSize = options.ramSize
+    /** The hard disc, once a model that has one has needed it. */
+    private var hardDisc: HardDisc? = null
+    private var hardDiscLoaded = false
     private val shortcut = Toolkit.getDefaultToolkit().menuShortcutKeyMaskEx
     private val isMac = System.getProperty("os.name").lowercase().startsWith("mac")
     private val debuggerWindowLazy = lazy {
@@ -56,9 +66,11 @@ class EmulatorWindow(private val roms: Roms, private val options: Options) {
 
     init {
         emulator = Emulator(
-            createMachine = { cmos -> roms.newMachine(options.ramSize, cmos) },
+            newMachine = machineMaker(model, ramSize),
             cmosFile = options.cmosFile,
             soundEnabled = options.sound,
+            hardDisc = hardDiscFor(model),
+            hardDiscFile = options.hardDiscFile,
             listener = object : Emulator.Listener {
                 override fun frameReady(frameCount: Long) = panelRepaint()
                 override fun stopped(error: Throwable) = SwingUtilities.invokeLater {
@@ -98,6 +110,34 @@ class EmulatorWindow(private val roms: Roms, private val options: Options) {
     }
 
     private fun panelRepaint() = panel.repaint()
+
+    private fun machineMaker(model: ArcModel, ramSize: Int?) = { cmos: ByteArray? -> roms.newMachine(model, ramSize, cmos) }
+
+    /** The hard disc for [model], loaded from its file the first time a model needs it. */
+    private fun hardDiscFor(model: ArcModel): HardDisc? {
+        if (!options.copy(model = model).hasHardDisc) return null
+        if (!hardDiscLoaded) {
+            hardDiscLoaded = true
+            hardDisc = options.hardDiscFile?.let { file ->
+                try {
+                    HardDiscFile.load(file)
+                } catch (e: IOException) {
+                    JOptionPane.showMessageDialog(null, "No hard disc: ${e.message}", TITLE, JOptionPane.WARNING_MESSAGE)
+                    null
+                }
+            }
+        }
+        return hardDisc
+    }
+
+    /** Switch off and start again as [newModel], with its own RAM. */
+    private fun changeModel(newModel: ArcModel) {
+        if (newModel == model && ramSize == null) return
+        model = newModel
+        ramSize = null
+        emulator.changeMachine(machineMaker(newModel, null), hardDiscFor(newModel))
+        updateTitle()
+    }
 
     fun show() {
         AppIcon.install(frame)
@@ -145,6 +185,15 @@ class EmulatorWindow(private val roms: Roms, private val options: Options) {
         machine.add(pauseItem)
         machine.add(item("Reset", KeyStroke.getKeyStroke(KeyEvent.VK_R, shortcut or InputEvent.SHIFT_DOWN_MASK)) { emulator.reset() })
         machine.add(item("Power Cycle") { emulator.powerCycle() })
+        val models = JMenu("Restart As")
+        val group = ButtonGroup()
+        for (m in ArcModel.entries) {
+            val modelItem = JRadioButtonMenuItem(m.title + if (m == ArcModel.DEFAULT) " (default)" else "", m == model)
+            modelItem.addActionListener { changeModel(m) }
+            group.add(modelItem)
+            models.add(modelItem)
+        }
+        machine.add(models)
         machine.addSeparator()
         machine.add(item("Release Mouse", KeyStroke.getKeyStroke(KeyEvent.VK_M, if (isMac) shortcut else shortcut or InputEvent.SHIFT_DOWN_MASK)) {
             panel.releaseMouse()
@@ -332,7 +381,7 @@ class EmulatorWindow(private val roms: Roms, private val options: Options) {
     }
 
     private fun updateTitle() = SwingUtilities.invokeLater {
-        val parts = mutableListOf(TITLE)
+        val parts = mutableListOf(TITLE, model.title)
         for (drive in 0..1) discNames[drive]?.let { parts += ":$drive $it" }
         if (leds and 1 != 0) parts += "[CAPS]"
         if (discMotor) parts += "[DISC]"

@@ -19,6 +19,11 @@ The RISC OS 3.11 ROM image (roms/riscos311.rom) is copyright Acorn Computers
 Ltd and is included without a licence; it is not covered by the BSD License.
 See LICENSES/LicenseRef-Acorn-ROM.txt.
 
+The hard disc controller (archimedes/.../Hd63463.kt) and the hard disc format
+(devkit/.../AdfsHardDisc.kt) follow how RISC OS's ADFS and FileCore use them,
+as their source, published by RISC OS Open under the Apache License 2.0,
+shows; no code is copied from it.
+
 The app icon (desktop/.../AppIcon.kt) draws the A of the Archimedes logo, a
 trademark of Acorn Computers Ltd; Arcslop is not connected with its owners.
 

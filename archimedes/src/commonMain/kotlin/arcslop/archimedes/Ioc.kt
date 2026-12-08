@@ -18,7 +18,9 @@ interface IocPeripheral {
  * choose the bank: 0 is IOC's own registers, 1-7 the peripherals (on the
  * A3xx: 1 the 1772 disc controller, 2 Econet, 3 the serial port, 4 the
  * expansion cards, 5 the latches and printer). Bits 19-20 set the cycle speed,
- * which is not modelled.
+ * which is not modelled, though a peripheral can answer at one speed only:
+ * the A4x0/1's hard disc controller is bank 5 at speed 1 (`&32D0000`), where
+ * the latches are at speed 2 (`&3350000`).
  *
  * IOC reads data from bits 16-23 of the data bus, which a byte store fills as
  * well as a word store, and returns it on bits 0-7 (16 bits for peripherals).
@@ -35,7 +37,7 @@ interface IocPeripheral {
  * IRQ A: bit 7 always set, 6 timer 1, 5 timer 0, 4 power-on reset, 3 vertical
  * flyback (IR), 2 printer acknowledge (IF), 1-0 IL7-IL6. IRQ B: 7 keyboard
  * byte received, 6 keyboard ready to send, 5-0 IL5-IL0 (IL1 is MEMC's sound
- * interrupt, IL4 disc changed). FIQ: 7 always set, 6 IL0, 1 the 1772's
+ * interrupt; IL3 the hard disc controller's). FIQ: 7 always set, 6 IL0, 1 the 1772's
  * interrupt (FH1), 0 its data request (FH0).
  *
  * The timers count down at 2 MHz and reload from their latch as they pass
@@ -46,7 +48,8 @@ interface IocPeripheral {
  * This follows MAME's `acorn_ioc.cpp` and the IOC datasheet.
  */
 class Ioc(private val clock: ArcClock, private val keyboard: Keyboard, private val cmos: Pcf8583) {
-    private val peripherals = arrayOfNulls<IocPeripheral>(8)
+    /** By speed (address bits 19-20) and bank: `speed * 8 + bank`. */
+    private val peripherals = arrayOfNulls<IocPeripheral>(32)
 
     private var irqStatusA = 0
     private var irqMaskA = 0
@@ -89,9 +92,10 @@ class Ioc(private val clock: ArcClock, private val keyboard: Keyboard, private v
         reset()
     }
 
-    fun attach(bank: Int, device: IocPeripheral?) {
-        require(bank in 1..7)
-        peripherals[bank] = device
+    /** Puts [device] on [bank], at every cycle speed or only at [speed] (0-3). */
+    fun attach(bank: Int, device: IocPeripheral?, speed: Int? = null) {
+        require(bank in 1..7 && (speed == null || speed in 0..3))
+        for (s in 0..3) if (speed == null || s == speed) peripherals[s * 8 + bank] = device
     }
 
     /** Power-on: the power-on reset bit is set, the masks clear, the timers stopped. */
@@ -122,15 +126,17 @@ class Ioc(private val clock: ArcClock, private val keyboard: Keyboard, private v
         if (address and CHIP_SELECT == 0) return 0xFFFFFFFF.toInt()
         val bank = (address ushr 16) and 7
         if (bank == 0) return readRegister(address and 0x7C)
-        return peripherals[bank]?.read(address and 0xFFFF) ?: 0xFFFF
+        return peripherals[peripheral(address)]?.read(address and 0xFFFF) ?: 0xFFFF
     }
 
     fun write(address: Int, value: Int) {
         if (address and CHIP_SELECT == 0) return
         val bank = (address ushr 16) and 7
         val data = (value ushr 16) and 0xFFFF
-        if (bank == 0) writeRegister(address and 0x7C, data and 0xFF) else peripherals[bank]?.write(address and 0xFFFF, data)
+        if (bank == 0) writeRegister(address and 0x7C, data and 0xFF) else peripherals[peripheral(address)]?.write(address and 0xFFFF, data)
     }
+
+    private fun peripheral(address: Int) = ((address ushr 19) and 3) * 8 + ((address ushr 16) and 7)
 
     /** A debugger's read: no side effects. */
     fun peek(offset: Int): Int = when (offset) {
@@ -287,8 +293,8 @@ class Ioc(private val clock: ArcClock, private val keyboard: Keyboard, private v
     /** MEMC's sound interrupt, on IL1. */
     fun setSoundInterrupt(on: Boolean) = setStatusB(SOUND, on)
 
-    /** The disc-changed line, IL4. */
-    fun setDiscChanged(on: Boolean) = setStatusB(DISC_CHANGED, on)
+    /** The hard disc controller's request, IL3: it has data to move, or a command has ended. */
+    fun setHardDisc(on: Boolean) = setStatusB(HARD_DISC, on)
 
     /** The 1772's data request (FH0) and interrupt (FH1). */
     fun setFloppy(dataRequest: Boolean, interrupt: Boolean) {
@@ -334,7 +340,7 @@ class Ioc(private val clock: ArcClock, private val keyboard: Keyboard, private v
         const val KEYBOARD_RECEIVE_FULL = 0x80
         const val KEYBOARD_TRANSMIT_EMPTY = 0x40
         const val SOUND = 0x02
-        const val DISC_CHANGED = 0x10
+        const val HARD_DISC = 0x08
 
         /** One timer count: 2 MHz. */
         const val TIMER_TICKS = 12L
