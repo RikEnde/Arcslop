@@ -71,6 +71,16 @@ class Vidc(private val clock: ArcClock, private val memc: Memc, private val ioc:
     var frameHeight = 512
         private set
 
+    /** Where the display area (the picture inside the border) is in the latest frame, in its pixels. */
+    var displayLeft = 0
+        private set
+    var displayTop = 0
+        private set
+    var displayWidth = 640
+        private set
+    var displayHeight = 512
+        private set
+
     /** Completed frames since power-on. */
     var frames = 0L
         private set
@@ -236,6 +246,11 @@ class Vidc(private val clock: ArcClock, private val memc: Memc, private val ioc:
             val xScale = if (doublePixels) 2 else 1
             frameWidth = minOf((hBorderEnd - hBorderStart) * xScale, WIDTH)
             frameHeight = minOf((vBorderEnd - vBorderStart) * (if (doubleLines) 2 else 1), HEIGHT)
+            val yScale = if (doubleLines) 2 else 1
+            displayLeft = (hDisplayStart - hBorderStart) * xScale
+            displayTop = (vDisplayStart - vBorderStart) * yScale
+            displayWidth = (hDisplayEnd - hDisplayStart) * xScale
+            displayHeight = (vDisplayEnd - vDisplayStart) * yScale
             drawing.copyInto(pixels)
         } else {
             pixels.fill(0)

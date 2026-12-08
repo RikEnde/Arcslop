@@ -47,12 +47,13 @@ runs it. It needs a JDK 17 or newer: `$JAVA_HOME`, else `.tools/jdk`, else
 | `--break ADDR` | Stop at ADDR and open the debugger; repeat for more. ADDR is hex, or a label in the `--run` program. With `--run` or `--type` it is set once the command line opens. Without a window (with `--disassemble` or `--screenshot`), the run ends there and the registers are printed |
 | `--no-sound` | Run without sound |
 
-Click the picture to give the mouse to the Archimedes: the left button is
-SELECT, the right MENU and the middle ADJUST. Cmd+M (Ctrl+Shift+M off macOS)
-gives it back. Keys are mapped by position on a UK layout; End is COPY, Pause
+Over the picture, the Archimedes pointer is where your pointer is: the left
+button is SELECT, the right MENU and the middle ADJUST. For games that read the
+mouse's movement instead, Machine > Capture Mouse, Cmd+M (Ctrl+Shift+M off
+macOS), hands the mouse over until you press it again. Keys are mapped by position on a UK layout; End is COPY, Pause
 is BREAK and Option/Alt is ALT. F12 at the desktop opens a command line.
 
-**Machine** has Pause, Reset, Power Cycle, Restart As (switch to another model, keeping the CMOS RAM, floppies and hard disc), Release Mouse and Sound; **Edit**
+**Machine** has Pause, Reset, Power Cycle, Restart As (switch to another model, keeping the CMOS RAM, floppies and hard disc), Capture Mouse and Sound; **Edit**
 has Paste as Typing; **Disc** has Run Program (Cmd+R), which builds a source
 and runs it as `--run` does, and inserts, makes, ejects, write-protects and
 saves the discs in drives 0 and 1 (a disc loaded from a writable file is saved

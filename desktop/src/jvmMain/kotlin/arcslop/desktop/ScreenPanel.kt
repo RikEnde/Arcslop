@@ -27,12 +27,16 @@ import javax.swing.SwingUtilities
  * Shows the latest picture, scaled to fit with its shape kept and letterboxed
  * in black, and runs the mouse.
  *
- * Clicking the picture captures the mouse: the host pointer disappears, and
- * its movements and buttons go to the Archimedes. The left button is SELECT,
- * the right MENU and the middle ADJUST. [releaseMouse] gives the pointer back.
- * The host pointer is kept in the middle of the panel while captured, so it
- * never runs into the edge of the screen; where the host won't allow that,
- * movements still go through until it does.
+ * Over the picture, the Archimedes pointer is where the host's is, and the
+ * host's own is hidden. The left button is SELECT, the right MENU and the
+ * middle ADJUST.
+ *
+ * Programs that read the mouse's movement rather than where the pointer is,
+ * as some games do, need [captureMouse] instead: the host pointer's movements
+ * go to the Archimedes as mouse movements, and it is kept in the middle of
+ * the panel so that it never runs into the edge of the screen; where the host
+ * won't allow that, movements still go through until it does.
+ * [releaseMouse] ends that.
  */
 class ScreenPanel(private val emulator: Emulator, private val captureChanged: (Boolean) -> Unit) : JPanel() {
     private val image = BufferedImage(Vidc.WIDTH, Vidc.HEIGHT, BufferedImage.TYPE_INT_RGB)
@@ -69,20 +73,23 @@ class ScreenPanel(private val emulator: Emulator, private val captureChanged: (B
         val mouse = object : MouseAdapter() {
             override fun mousePressed(e: MouseEvent) {
                 requestFocusInWindow()
-                if (!captured) {
-                    capture()
-                    return
-                }
+                if (!captured) pointAt(e)
                 button(e)?.let { emulator.press(it) }
             }
 
             override fun mouseReleased(e: MouseEvent) {
-                if (captured) button(e)?.let { emulator.release(it) }
+                button(e)?.let { emulator.release(it) }
             }
 
             override fun mouseMoved(e: MouseEvent) = moved(e)
             override fun mouseDragged(e: MouseEvent) = moved(e)
+
+            // Leaving the picture leaves the pointer at its edge.
+            override fun mouseExited(e: MouseEvent) {
+                if (!captured) pointAt(e)
+            }
         }
+        cursor = blankCursor
         addMouseListener(mouse)
         addMouseMotionListener(mouse)
     }
@@ -94,9 +101,9 @@ class ScreenPanel(private val emulator: Emulator, private val captureChanged: (B
         else -> null
     }
 
-    private fun capture() {
+    fun captureMouse() {
+        if (captured) return
         captured = true
-        cursor = blankCursor
         last = null
         recentre()
         captureChanged(true)
@@ -105,15 +112,29 @@ class ScreenPanel(private val emulator: Emulator, private val captureChanged: (B
     fun releaseMouse() {
         if (!captured) return
         captured = false
-        cursor = Cursor.getDefaultCursor()
         emulator.release(ArcKey.SELECT)
         emulator.release(ArcKey.MENU)
         emulator.release(ArcKey.ADJUST)
         captureChanged(false)
     }
 
+    /** Where the host pointer is over the picture, in the frame's pixels. */
+    private fun pointAt(e: MouseEvent) {
+        val frameWidth = emulator.frameWidth
+        val frameHeight = emulator.frameHeight
+        val target = fitRectangle(width, height, frameWidth, frameHeight)
+        if (target.width <= 0 || target.height <= 0) return
+        emulator.pointTo(
+            (e.x - target.x + 0.5) * frameWidth / target.width,
+            (e.y - target.y + 0.5) * frameHeight / target.height,
+        )
+    }
+
     private fun moved(e: MouseEvent) {
-        if (!captured) return
+        if (!captured) {
+            pointAt(e)
+            return
+        }
         val here = e.locationOnScreen
         val previous = last
         last = here

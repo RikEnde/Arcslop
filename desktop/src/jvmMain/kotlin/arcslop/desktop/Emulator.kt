@@ -8,6 +8,7 @@ import arcslop.archimedes.ArcKey
 import arcslop.archimedes.ArcMachine
 import arcslop.archimedes.FloppyDisc
 import arcslop.archimedes.HardDisc
+import arcslop.archimedes.HostPointer
 import arcslop.archimedes.Typist
 import arcslop.archimedes.Vidc
 import arcslop.debugger.DebugSession
@@ -162,6 +163,28 @@ class Emulator(
     fun moveMouse(dx: Int, dy: Int) = post {
         it.keyboard.moveMouse(dx, dy)
         it.keyboardChanged()
+    }
+
+    /** Where [pointTo] last put the pointer, in frame pixels, or null. */
+    private var pointedAt: Pair<Double, Double>? = null
+
+    /**
+     * Put the pointer at ([x], [y]) in the picture's pixels, as [copyFrame]
+     * gives them. Until RISC OS is up to have it put there, the mouse moves
+     * by as much as the host's pointer did.
+     */
+    fun pointTo(x: Double, y: Double) = post {
+        val last = pointedAt
+        pointedAt = x to y
+        if (!HostPointer.moveTo(it, x, y) && last != null) {
+            val dx = (x - last.first).toInt()
+            val dy = (y - last.second).toInt()
+            // The Archimedes counts y upwards.
+            if (dx != 0 || dy != 0) {
+                it.keyboard.moveMouse(dx, -dy)
+                it.keyboardChanged()
+            }
+        }
     }
 
     /**

@@ -287,6 +287,13 @@ class Memc(ramSize: Int, rom: ByteArray, private val clock: ArcClock) : ArmBus {
         }
     }
 
+    /** A debugger's write of the word at logical [address] in RAM: no protection, no aborts; unmapped addresses are ignored. */
+    fun pokeWord(address: Int, value: Int) {
+        if (romAtZero) return
+        val physical = physicalAddress(address and 3.inv())
+        if (physical >= 0) ram[ramIndex(physical)] = value
+    }
+
     /** The physical offset that logical [address] maps to now, or -1. */
     fun physicalAddress(address: Int): Int {
         if (address >= LOGICAL_TOP) return -1
