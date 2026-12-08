@@ -99,36 +99,14 @@ internal object AdfsE {
         }
 
         fun writeDirectory(directory: AdfsDirectory, at: Place, parent: Int, title: String) {
-            val names = directory.entries.groupBy { it.name.lowercase() }.values.firstOrNull { it.size > 1 }
-            require(names == null) { "Two entries called ${names!![0].name} in ${directory.name}" }
-            val bytes = ByteArray(DIRECTORY_SIZE)
-            "Nick".forEachIndexed { i, c -> bytes[1 + i] = c.code.toByte(); bytes[TAIL + 36 + i] = c.code.toByte() }
-            // RISC OS keeps the entries in order of name, ignoring case.
-            for ((index, entry) in directory.entries.sortedBy { it.name.lowercase() }.withIndex()) {
-                val offset = 5 + index * ENTRY_SIZE
-                Adfs.checkName(entry.name)
+            val bytes = directoryBytes(directory, parent, title) { entry ->
                 val place = places.getValue(entry)
-                val (load, exec, length, attributes) = when (entry) {
-                    is AdfsFile -> {
-                        entry.data.copyInto(image, place.sector * SECTOR_SIZE)
-                        listOf(entry.load, entry.exec, entry.data.size, entry.attributes)
-                    }
-                    is AdfsDirectory -> {
-                        writeDirectory(entry, place, at.address, entry.name)
-                        listOf(0xFFFFFD00.toInt(), 0, DIRECTORY_SIZE, DIRECTORY_FLAG)
-                    }
+                when (entry) {
+                    is AdfsFile -> entry.data.copyInto(image, place.sector * SECTOR_SIZE)
+                    is AdfsDirectory -> writeDirectory(entry, place, at.address, entry.name)
                 }
-                Adfs.writeTerminated(bytes, offset, entry.name, Adfs.MAX_NAME_LENGTH)
-                Adfs.putInt(bytes, offset + 10, load, 4)
-                Adfs.putInt(bytes, offset + 14, exec, 4)
-                Adfs.putInt(bytes, offset + 18, length, 4)
-                Adfs.putInt(bytes, offset + 22, place.address, 3)
-                bytes[offset + 25] = attributes.toByte()
+                place.address
             }
-            Adfs.putInt(bytes, TAIL + 3, parent, 3)
-            Adfs.writeTerminated(bytes, TAIL + 6, title, 19)
-            Adfs.writeTerminated(bytes, TAIL + 25, title, Adfs.MAX_NAME_LENGTH)
-            bytes[DIRECTORY_SIZE - 1] = Adfs.directoryCheck(bytes, directory.entries.size, TAIL + 1, DIRECTORY_SIZE - 4).toByte()
             bytes.copyInto(image, at.sector * SECTOR_SIZE)
         }
 
@@ -168,6 +146,75 @@ internal object AdfsE {
         map.copyInto(image, SECTOR_SIZE)
         return image
     }
+
+    /**
+     * A new ("Nick") directory: 2048 bytes, up to 77 entries of 26 bytes, in
+     * order of name. [address] places each entry (writing it as it does) and
+     * gives the disc address to store; [parent] is the parent's.
+     */
+    internal fun directoryBytes(directory: AdfsDirectory, parent: Int, title: String, address: (AdfsEntry) -> Int): ByteArray {
+        require(directory.entries.size <= MAX_ENTRIES) { "${directory.name} has more than $MAX_ENTRIES entries" }
+        val names = directory.entries.groupBy { it.name.lowercase() }.values.firstOrNull { it.size > 1 }
+        require(names == null) { "Two entries called ${names!![0].name} in ${directory.name}" }
+        val bytes = ByteArray(DIRECTORY_SIZE)
+        "Nick".forEachIndexed { i, c -> bytes[1 + i] = c.code.toByte(); bytes[TAIL + 36 + i] = c.code.toByte() }
+        // RISC OS keeps the entries in order of name, ignoring case.
+        for ((index, entry) in directory.entries.sortedBy { it.name.lowercase() }.withIndex()) {
+            val offset = 5 + index * ENTRY_SIZE
+            Adfs.checkName(entry.name)
+            val (load, exec, length, attributes) = when (entry) {
+                is AdfsFile -> listOf(entry.load, entry.exec, entry.data.size, entry.attributes)
+                is AdfsDirectory -> listOf(0xFFFFFD00.toInt(), 0, DIRECTORY_SIZE, DIRECTORY_FLAG)
+            }
+            Adfs.writeTerminated(bytes, offset, entry.name, Adfs.MAX_NAME_LENGTH)
+            Adfs.putInt(bytes, offset + 10, load, 4)
+            Adfs.putInt(bytes, offset + 14, exec, 4)
+            Adfs.putInt(bytes, offset + 18, length, 4)
+            Adfs.putInt(bytes, offset + 22, address(entry), 3)
+            bytes[offset + 25] = attributes.toByte()
+        }
+        Adfs.putInt(bytes, TAIL + 3, parent, 3)
+        Adfs.writeTerminated(bytes, TAIL + 6, title, 19)
+        Adfs.writeTerminated(bytes, TAIL + 25, title, Adfs.MAX_NAME_LENGTH)
+        bytes[DIRECTORY_SIZE - 1] = Adfs.directoryCheck(bytes, directory.entries.size, TAIL + 1, DIRECTORY_SIZE - 4).toByte()
+        return bytes
+    }
+
+    /** One entry of a directory as stored: [address] is where the object is, as the disc's map counts. */
+    internal class Entry(val name: String, val load: Int, val exec: Int, val length: Int, val address: Int, val attributes: Int) {
+        val isDirectory: Boolean get() = attributes and DIRECTORY_FLAG != 0
+    }
+
+    /**
+     * A new directory's entries, read from [bytes]. It is signed "Nick", or
+     * "Hugo" as RISC OS 3.11 signs those it makes on old-map hard discs.
+     */
+    internal fun directoryEntries(bytes: ByteArray, where: String): List<Entry> {
+        val signature = bytes.decodeToString(1, 5)
+        require(bytes.size == DIRECTORY_SIZE && (signature == "Nick" || signature == "Hugo") && bytes.decodeToString(TAIL + 36, TAIL + 40) == signature) {
+            "No directory at $where"
+        }
+        val entries = mutableListOf<Entry>()
+        var offset = 5
+        while (offset + ENTRY_SIZE <= TAIL && bytes[offset] != 0.toByte()) {
+            val entryName = buildString {
+                for (k in 0 until Adfs.MAX_NAME_LENGTH) {
+                    val c = bytes[offset + k].toInt() and 0xFF
+                    if (c < 0x21) break
+                    append(c.toChar())
+                }
+            }
+            val load = Adfs.getInt(bytes, offset + 10, 4)
+            val exec = Adfs.getInt(bytes, offset + 14, 4)
+            val length = Adfs.getInt(bytes, offset + 18, 4)
+            val at = Adfs.getInt(bytes, offset + 22, 3)
+            entries += Entry(entryName, load, exec, length, at, bytes[offset + 25].toInt() and READ_ATTRIBUTES)
+            offset += ENTRY_SIZE
+        }
+        return entries
+    }
+
+    internal const val NEW_DIRECTORY_SIZE = DIRECTORY_SIZE
 
     private fun writeDiscRecord(map: ByteArray, name: String, bootOption: Int, id: Int) {
         val record = intArrayOf(10, 5, 2, 2, ID_LENGTH, 7, 1, bootOption, 0, 1)
@@ -226,31 +273,12 @@ internal object AdfsE {
 
         fun readDirectory(address: Int, name: String, depth: Int): AdfsDirectory {
             require(depth < 32) { "Directories nest too deeply" }
-            val bytes = objectBytes(address, DIRECTORY_SIZE)
-            require(bytes.decodeToString(1, 5) == "Nick" && bytes.decodeToString(TAIL + 36, TAIL + 40) == "Nick") {
-                "No directory at &%X".format(address)
-            }
-            val entries = mutableListOf<AdfsEntry>()
-            var offset = 5
-            while (offset + ENTRY_SIZE <= TAIL && bytes[offset] != 0.toByte()) {
-                val entryName = buildString {
-                    for (k in 0 until Adfs.MAX_NAME_LENGTH) {
-                        val c = bytes[offset + k].toInt() and 0xFF
-                        if (c < 0x21) break
-                        append(c.toChar())
-                    }
-                }
-                val load = Adfs.getInt(bytes, offset + 10, 4)
-                val exec = Adfs.getInt(bytes, offset + 14, 4)
-                val length = Adfs.getInt(bytes, offset + 18, 4)
-                val at = Adfs.getInt(bytes, offset + 22, 3)
-                val attributes = bytes[offset + 25].toInt() and READ_ATTRIBUTES
-                entries += if (attributes and DIRECTORY_FLAG != 0) {
-                    readDirectory(at, entryName, depth + 1)
+            val entries = directoryEntries(objectBytes(address, DIRECTORY_SIZE), "&%X".format(address)).map {
+                if (it.isDirectory) {
+                    readDirectory(it.address, it.name, depth + 1)
                 } else {
-                    AdfsFile(entryName, load, exec, if (length == 0) ByteArray(0) else objectBytes(at, length), attributes and 0x07)
+                    AdfsFile(it.name, it.load, it.exec, if (it.length == 0) ByteArray(0) else objectBytes(it.address, it.length), it.attributes and 0x07)
                 }
-                offset += ENTRY_SIZE
             }
             return AdfsDirectory(name, entries)
         }

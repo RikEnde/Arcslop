@@ -6,16 +6,18 @@ package arcslop.devkit
 import arcslop.archimedes.ArcClock
 import arcslop.archimedes.ArcKey
 import arcslop.archimedes.ArcMachine
+import arcslop.archimedes.ArcModel
 import arcslop.archimedes.Typist
 import arcslop.archimedes.Vidc
 import java.awt.image.BufferedImage
 import java.io.File
 import javax.imageio.ImageIO
 
-/** An A310 at the RISC OS desktop, with blank CMOS RAM set to its defaults (DELETE held at power-on). */
-fun desktop(): ArcMachine {
+/** An A310 (or [model]) at the RISC OS desktop, with blank CMOS RAM set to its defaults (DELETE held at power-on). */
+fun desktop(model: ArcModel = ArcModel.A310, setUp: (ArcMachine) -> Unit = {}): ArcMachine {
     val directory = System.getProperty("arcslop.romDirectory") ?: "roms"
-    val machine = ArcMachine(File(directory, "riscos311.rom").readBytes(), ArcMachine.A310_RAM)
+    val machine = ArcMachine(File(directory, "riscos311.rom").readBytes(), model)
+    setUp(machine)
     machine.keyboard.press(ArcKey.DELETE)
     machine.runForSeconds(2.0)
     machine.keyboard.release(ArcKey.DELETE)

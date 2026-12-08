@@ -1,13 +1,14 @@
 # Arcslop
 
-An emulator of the Acorn Archimedes A305 and A310, the first ARM machines, in
-Kotlin Multiplatform. It is built the same way as its siblings
+An emulator of the ARM2 Acorn Archimedes machines (the A305, A310, A3000 and
+the A400 series, the first ARM machines) in Kotlin Multiplatform. It is built the same way as its siblings
 [Elkslop](https://github.com/RikEnde/elkslop) (Acorn Electron) and Beebslop
 (BBC Micro): a platform-free emulation core, a Swing desktop front end, and
 headless tests that run the real ROM.
 
-It runs RISC OS 3.11 to the desktop, reads and writes ADFS floppy discs, and
-plays sound.
+It runs RISC OS 3.11 to the desktop, reads and writes ADFS floppy discs and
+the A400 series' ST506 hard disc, and plays sound. By default it is an
+A440/1: 4MB of RAM and a 20MB hard disc.
 
 ## Run it
 
@@ -15,6 +16,7 @@ plays sound.
 ./run.sh                               # open the emulator window
 ./run.sh --scale 2                     # a 1664 x 1152 window
 ./run.sh --disc mydisc.adf             # with a disc in drive 0
+./run.sh --model A310                  # a 1MB A310, with no hard disc
 ./run.sh --run programs/circles.bas    # build a BASIC source onto a disc and run it
 ./run.sh --run programs/hello.asm      # the same for ARM assembler
 ./run.sh --screenshot desktop.png      # no window: boot, save a PNG, exit
@@ -30,7 +32,9 @@ runs it. It needs a JDK 17 or newer: `$JAVA_HOME`, else `.tools/jdk`, else
 | Option | Meaning |
 |---|---|
 | `--roms DIR` | Directory with `riscos311.rom` (default: built in) |
-| `--ram SIZE` | `512K` (A305), `1M` (A310), `2M` or `4M` (default: `1M`) |
+| `--model NAME` | `A305`, `A310`, `A3000`, `A410/1`, `A420/1`, `A440` or `A440/1` (default: `A440/1`) |
+| `--ram SIZE` | `512K`, `1M`, `2M` or `4M`, in place of the model's own |
+| `--hd FILE` | The hard disc image for drive :4 (default: `~/.arcslop/harddisc4.hdf`, made blank if missing). Without a window, a blank disc unless this is given |
 | `--cmos FILE` | Where the CMOS RAM is kept (default: `~/.arcslop/cmos.bin`); a missing file starts with RISC OS's defaults |
 | `--scale N` | Window size: 1, 1.5 or 2; 1 is 832 x 576 |
 | `--disc FILE` | Put an ADFS disc image (`.adf`, `.adl`) in drive 0; a BASIC (`.bas`) or assembler (`.asm`) source is built onto a disc first |
@@ -48,7 +52,7 @@ SELECT, the right MENU and the middle ADJUST. Cmd+M (Ctrl+Shift+M off macOS)
 gives it back. Keys are mapped by position on a UK layout; End is COPY, Pause
 is BREAK and Option/Alt is ALT. F12 at the desktop opens a command line.
 
-**Machine** has Pause, Reset, Power Cycle, Release Mouse and Sound; **Edit**
+**Machine** has Pause, Reset, Power Cycle, Restart As (switch to another model, keeping the CMOS RAM, floppies and hard disc), Release Mouse and Sound; **Edit**
 has Paste as Typing; **Disc** has Run Program (Cmd+R), which builds a source
 and runs it as `--run` does, and inserts, makes, ejects, write-protects and
 saves the discs in drives 0 and 1 (a disc loaded from a writable file is saved
@@ -58,6 +62,30 @@ size.
 
 The first run starts with blank CMOS RAM, so Arcslop holds DELETE at power-on
 and RISC OS writes its default configuration.
+
+### Models
+
+| Model | RAM | Hard disc |
+|---|---|---|
+| A305 | 512K | |
+| A310, A3000 | 1MB | |
+| A410/1 | 1MB | Controller only (`--hd` adds a drive) |
+| A420/1 | 2MB | 20MB |
+| A440, A440/1 | 4MB | 20MB |
+
+The chips are the same in all of them; the A3000 is an A310 in a keyboard
+case. Every model has the MEMC1a, which RISC OS 3 needs; the first A305s, A310s
+and A440s had the MEMC1. The A440's hard disc interface is modelled as the
+A440/1's.
+
+The hard disc is drive :4 (`HardDisc4` on the icon bar). Its image is the
+disc's 256-byte sectors in order, 32 to a track and 4 heads, so a 20MB disc
+(615 cylinders) is 20,152,320 bytes; it is saved back a couple of seconds
+after RISC OS last writes to it, and when Arcslop quits. A missing image is
+made blank, formatted as RISC OS 2 formatted hard discs (old map, new
+directories), which RISC OS 3.11 uses as it is. On a model with a hard disc,
+RISC OS is configured for one (`*Configure HardDiscs 1`) if the CMOS RAM
+doesn't say so already.
 
 ### Debugger
 
@@ -164,6 +192,7 @@ double-click an application. At the F12 command line, start one with
 | Keyboard | `archimedes/.../Keyboard.kt` | The keyboard's own processor, at the protocol level: keys, mouse, LEDs |
 | PCF8583 | `archimedes/.../Pcf8583.kt` | CMOS RAM and the real-time clock, on I2C |
 | WD1772 | `archimedes/.../Wd1772.kt` | Floppy controller with ADFS D/E (800K), L (640K), M and S images |
+| HD63463 | `archimedes/.../Hd63463.kt` | The A4x0/1's ST506 hard disc controller, at `&32D0000`, as RISC OS's ADFS drives it; commands finish at once |
 
 The machine runs about eight times faster than real time (25 seconds in about 3) when
 nothing holds it back.
@@ -184,7 +213,9 @@ first time (Control-click it and choose Open).
 
 The ROM tests boot RISC OS headless: to the desktop, with DELETE held to reset
 the CMOS RAM, and with a blank disc that is formatted (`*Format 0 L`) and
-saved to. They write pictures to `archimedes/build/test-frames/`.
+saved to; and as an A440/1 that reads, writes and makes directories on a
+devkit hard disc, and loads and saves a file over several cylinders. They
+write pictures to `archimedes/build/test-frames/` and `devkit/build/test-frames/`.
 
 ## Devkit module
 
@@ -208,6 +239,9 @@ Beebslop's devkit, rewritten for BASIC V, the ARM and ADFS.
 - `AdfsE.kt`: E-format (800K) discs, with the new map (fragments, zone check)
   and the new "Nick" directories. A blank disc matches what `*Format 0 E`
   writes; RISC OS's `*CheckMap` passes the devkit's discs.
+- `AdfsHardDisc.kt`: ST506 hard discs as RISC OS 2 formatted them: the old
+  map, new directories, and the boot block at `&C00` with the disc record
+  FileCore mounts the disc by.
 - `RiscOsZip.kt` (JVM): zips made on RISC OS, such as by SparkFS, read with
   each file's type, date and attributes from the Acorn extra field. It reads
   the zip itself, as SparkFS's field claims more bytes than it holds and Java

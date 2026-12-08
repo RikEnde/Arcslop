@@ -163,24 +163,31 @@ object Adfs {
         val name = disc.name.take(MAX_NAME_LENGTH)
         writeDirectory(AdfsDirectory(name, disc.root.entries), ROOT, ROOT, name)
 
-        // The free space map: one free run, from the end of the files to the end of the disc.
+        writeFreeSpaceMap(image, SECTORS, next, name, disc.bootOption)
+        return image
+    }
+
+    /**
+     * The old free space map, in sectors 0 and 1 of [image]: one free run,
+     * from sector [free] to the end of the disc's [sectors].
+     */
+    internal fun writeFreeSpaceMap(image: ByteArray, sectors: Int, free: Int, name: String, bootOption: Int) {
         val map0 = 0
         val map1 = SECTOR_SIZE
-        putInt(image, map0, next, 3)
-        putInt(image, map1, SECTORS - next, 3)
+        putInt(image, map0, free, 3)
+        putInt(image, map1, sectors - free, 3)
         // The disc name's characters alternate between the two sectors.
         for (i in 0 until MAX_NAME_LENGTH) {
             val c = name.getOrNull(i)?.code ?: 0
             if (i % 2 == 0) image[map0 + 0xF7 + i / 2] = c.toByte() else image[map1 + 0xF6 + i / 2] = c.toByte()
         }
-        putInt(image, map0 + 0xFC, SECTORS, 3)
+        putInt(image, map0 + 0xFC, sectors, 3)
         val id = image.fold(0) { sum, b -> (sum * 31 + b) and 0xFFFF }
         putInt(image, map1 + 0xFB, id, 2)
-        image[map1 + 0xFD] = disc.bootOption.toByte()
+        image[map1 + 0xFD] = bootOption.toByte()
         image[map1 + 0xFE] = 3
         image[map0 + 0xFF] = mapCheck(image, map0).toByte()
         image[map1 + 0xFF] = mapCheck(image, map1).toByte()
-        return image
     }
 
     /** Reads an L (`.adl`) or E (`.adf`) image, told apart by size. @throws IllegalArgumentException if it isn't one. */

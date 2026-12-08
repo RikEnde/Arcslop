@@ -7,6 +7,7 @@ import arcslop.archimedes.ArcClock
 import arcslop.archimedes.ArcKey
 import arcslop.archimedes.ArcMachine
 import arcslop.archimedes.FloppyDisc
+import arcslop.archimedes.HardDisc
 import arcslop.archimedes.Typist
 import arcslop.archimedes.Vidc
 import arcslop.debugger.DebugSession
@@ -26,14 +27,21 @@ import java.util.concurrent.ConcurrentLinkedQueue
  * The CMOS RAM is saved to [cmosFile], if there is one, a few seconds after
  * RISC OS changes it and when the emulator stops. A disc inserted from a file
  * is saved back to it when the drive motor stops, when it is ejected, and when
- * the emulator stops.
+ * the emulator stops. The hard disc, [hardDisc] in drive :4, is saved to
+ * [hardDiscFile] as the CMOS RAM is.
  */
 class Emulator(
-    private val createMachine: (cmos: ByteArray?) -> ArcMachine,
+    private var newMachine: (cmos: ByteArray?) -> ArcMachine,
     private val cmosFile: File?,
     private val soundEnabled: Boolean,
     private val listener: Listener,
+    private var hardDisc: HardDisc? = null,
+    private val hardDiscFile: File? = null,
 ) {
+    /** Every machine gets the hard disc. */
+    private fun createMachine(cmos: ByteArray?): ArcMachine =
+        newMachine(cmos).also { it.hdc?.drives?.set(0, hardDisc) }
+
     interface Listener {
         /** Called on the emulation thread after each frame. */
         fun frameReady(frameCount: Long)
@@ -72,6 +80,8 @@ class Emulator(
     private var leds = -1
     private var cmosSaved = 0L
     private var cmosDirtySince = -1L
+    private var hardDiscSaved = hardDisc?.changes ?: 0L
+    private var hardDiscDirtySince = -1L
     private var deleteHeldUntil = -1L
     private val typist = Typist()
 
@@ -126,6 +136,7 @@ class Emulator(
         thread = null
         for (drive in slots.indices) saveDisc(drive)
         saveCmos()
+        saveHardDisc()
     }
 
     /** Run [command] on the emulation thread before the next frame. */
@@ -178,8 +189,23 @@ class Emulator(
     fun reset() = post { it.reset() }
 
     /** Switch off and on: fresh RAM and chips. The CMOS RAM and the discs stay. */
-    fun powerCycle() = post {
-        typist.cancel(it)
+    fun powerCycle() = post { restart(it) }
+
+    /**
+     * Switch off, and on again as the machine [newMachine] makes, with
+     * [hardDisc] in drive :4. The CMOS RAM and the floppies stay.
+     */
+    fun changeMachine(newMachine: (cmos: ByteArray?) -> ArcMachine, hardDisc: HardDisc?) = post {
+        saveHardDisc()
+        this.newMachine = newMachine
+        this.hardDisc = hardDisc
+        hardDiscSaved = hardDisc?.changes ?: 0L
+        hardDiscDirtySince = -1
+        restart(it)
+    }
+
+    private fun restart(old: ArcMachine) {
+        typist.cancel(old)
         saveCmos()
         val cmos = machine.cmos.data.copyOf()
         machine = createMachine(cmos).also { fresh ->
@@ -231,6 +257,18 @@ class Emulator(
         } catch (e: IOException) {
             slot.file = null
             listener.discSaveFailed(drive, file, e)
+        }
+    }
+
+    private fun saveHardDisc() {
+        val disc = hardDisc ?: return
+        val file = hardDiscFile ?: return
+        if (disc.changes == hardDiscSaved) return
+        hardDiscSaved = disc.changes
+        try {
+            file.writeBytes(disc.data)
+        } catch (e: IOException) {
+            listener.discSaveFailed(4, file, e)
         }
     }
 
@@ -375,6 +413,15 @@ class Emulator(
             if (frameCount - cmosDirtySince > 100) {
                 saveCmos()
                 cmosDirtySince = -1
+            }
+        }
+        // And the hard disc likewise.
+        val hardDisc = hardDisc
+        if (hardDisc != null && hardDisc.changes != hardDiscSaved) {
+            if (hardDiscDirtySince < 0) hardDiscDirtySince = frameCount
+            if (frameCount - hardDiscDirtySince > 100) {
+                saveHardDisc()
+                hardDiscDirtySince = -1
             }
         }
     }

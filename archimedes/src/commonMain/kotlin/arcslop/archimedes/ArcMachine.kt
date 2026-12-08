@@ -6,23 +6,32 @@ package arcslop.archimedes
 import arcslop.cpu.Arm2
 
 /**
- * One Archimedes A3xx: an 8 MHz ARM2 with MEMC, IOC and VIDC, [ramSize] bytes
- * of RAM (512 KiB on the A305, 1 MiB on the A310), the OS in [rom], the
- * keyboard and mouse, and the PCF8583 clock with its CMOS RAM ([cmos], 256
- * bytes, or blank). UI, file loading and real-time pacing live outside.
+ * One ARM2 Archimedes: an 8 MHz ARM2 with MEMC, IOC and VIDC, [ramSize] bytes
+ * of RAM (512 KiB on the A305, 1 MiB on the A310, up to 4 MiB on the A440/1),
+ * the OS in [rom], the keyboard and mouse, the PCF8583 clock with its CMOS RAM
+ * ([cmos], 256 bytes, or blank), and on the A4x0/1 machines the hard disc
+ * controller ([hardDiscController]). UI, file loading and real-time pacing
+ * live outside.
  *
  * Wiring, after MAME's `aa310.cpp`:
  * - IOC's IRQ and FIQ outputs drive the ARM's; VIDC's flyback is IOC's IR
  *   input, MEMC's sound interrupt its IL1.
  * - IOC control lines 0 and 1 are the I2C bus's data and clock.
  * - Peripheral bank 1 is the 1772 disc controller and bank 5 the latches;
- *   the expansion card slots are empty.
+ *   on the A4x0/1, bank 5 at speed 1 is the HD63463 hard disc controller,
+ *   whose interrupt and data request are IOC's IL3 and IL4. The expansion
+ *   card slots are empty.
  */
 class ArcMachine(
     rom: ByteArray,
     val ramSize: Int = 0x100000,
     cmos: ByteArray? = null,
+    hardDiscController: Boolean = false,
 ) {
+    /** A machine of [model]: its RAM and hard disc controller. */
+    constructor(rom: ByteArray, model: ArcModel, cmos: ByteArray? = null) :
+        this(rom, model.ramSize, cmos, model.hardDiscController)
+
     val clock = ArcClock()
     val keyboard = Keyboard()
     val cmos = Pcf8583(cmos)
@@ -32,12 +41,14 @@ class ArcMachine(
     val cpu = Arm2(memc)
     val latches = Latches()
     val fdc = Wd1772(clock, ioc)
+    val hdc: Hd63463? = if (hardDiscController) Hd63463(ioc) else null
 
     init {
         memc.ioc = ioc
         memc.vidc = vidc
         ioc.attach(1, fdc)
         ioc.attach(5, latches)
+        hdc?.let { ioc.attach(5, it, speed = 1) }
         latches.onLatchA = { fdc.selectDrive(it) }
         latches.onLatchB = { fdc.controlLatch(it) }
         powerOn()

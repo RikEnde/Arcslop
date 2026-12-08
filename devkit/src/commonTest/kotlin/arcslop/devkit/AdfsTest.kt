@@ -149,6 +149,31 @@ class AdfsTest {
     }
 
     @Test
+    fun aHardDiscReadsBack() {
+        val inner = "deep".encodeToByteArray()
+        val big = ByteArray(70_000) { (it % 251).toByte() }
+        val disc = AdfsDisc("Work", AdfsDirectory("Work", listOf(
+            AdfsFile("Big", 0x8000, 0x8000, big),
+            AdfsDirectory("!App", listOf(Adfs.typedFile("!Run", 0xFEB, "Echo".encodeToByteArray()), AdfsDirectory("Deeper", listOf(AdfsFile("Inner", 0, 0, inner))))),
+        )), bootOption = 2)
+        val image = AdfsHardDisc.write(disc, cylinders = 20)
+        assertEquals(20 * AdfsHardDisc.CYLINDER_SIZE, image.size)
+        val read = AdfsHardDisc.read(image)
+        assertEquals("Work", read.name)
+        assertEquals(2, read.bootOption)
+        assertContentEquals(big, assertIs<AdfsFile>(read.root["Big"]).data)
+        val deeper = assertIs<AdfsDirectory>(assertIs<AdfsDirectory>(read.root["!App"])["Deeper"])
+        assertContentEquals(inner, assertIs<AdfsFile>(deeper["Inner"]).data)
+        // The boot block: an empty defect list, the disc record and the check byte FileCore wants.
+        val block = image.copyOfRange(0xC00, 0xE00)
+        assertEquals(0x20000000, Adfs.getInt(block, 0, 4))
+        assertEquals(listOf(8, 32, 4), (0..2).map { block[0x1C0 + it].toInt() })
+        assertEquals(0x400, Adfs.getInt(block, 0x1CC, 4))
+        assertEquals(AdfsHardDisc.check(block), block[0x1FF].toInt() and 0xFF)
+        assertFailsWith<IllegalArgumentException> { AdfsHardDisc.write(disc, cylinders = 1) }
+    }
+
+    @Test
     fun badNamesAreRefused() {
         assertFailsWith<IllegalArgumentException> { Adfs.checkName("much too long") }
         assertFailsWith<IllegalArgumentException> { Adfs.checkName("a.b") }

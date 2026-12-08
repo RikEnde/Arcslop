@@ -6,6 +6,10 @@ package arcslop.desktop
 import arcslop.archimedes.ArcClock
 import arcslop.archimedes.ArcKey
 import arcslop.archimedes.ArcMachine
+import arcslop.archimedes.ArcModel
+import arcslop.archimedes.Cmos
+import arcslop.archimedes.HardDisc
+import arcslop.devkit.AdfsHardDisc
 import arcslop.archimedes.Memc
 import arcslop.archimedes.Typist
 import arcslop.devkit.BuildError
@@ -27,7 +31,12 @@ import kotlin.system.exitProcess
 
 const val USAGE = """Usage: arcslop [options]
   --roms DIR          Directory with riscos311.rom (default: built in)
-  --ram SIZE          512K (A305), 1M (A310), 2M or 4M (default: 1M)
+  --model NAME        A305, A310, A3000, A410/1, A420/1, A440 or A440/1
+                      (default: A440/1, with a 20MB hard disc)
+  --ram SIZE          512K, 1M, 2M or 4M, in place of the model's own
+  --hd FILE           The hard disc image for drive :4 (default:
+                      ~/.arcslop/harddisc4.hdf, made blank if missing; without
+                      a window, a blank disc unless this is given)
   --cmos FILE         Where the CMOS RAM is kept (default: ~/.arcslop/cmos.bin);
                       a missing file starts with RISC OS's defaults
   --scale N           Window size: 1, 1.5 or 2; 1 is 832 x 576 (default: 1)
@@ -52,7 +61,12 @@ const val USAGE = """Usage: arcslop [options]
 data class Options(
     /** Null means the ROM built into the jar. */
     val romDirectory: File? = null,
-    val ramSize: Int = ArcMachine.A310_RAM,
+    val model: ArcModel = ArcModel.DEFAULT,
+    /** RAM in place of the model's, or null. */
+    val ramSize: Int? = null,
+    val hardDiscFile: File? = File(System.getProperty("user.home"), ".arcslop/harddisc4.hdf"),
+    /** True if --hd was given: a headless run only uses and saves the file then. */
+    val hardDiscGiven: Boolean = false,
     val cmosFile: File? = File(System.getProperty("user.home"), ".arcslop/cmos.bin"),
     val scale: Double = 1.0,
     val discs: List<File?> = listOf(null, null),
@@ -71,6 +85,9 @@ data class Options(
 ) {
     val headless: Boolean get() = screenshot != null || disassemble != null
 
+    /** A hard disc for drive :4: on a model that has one fitted, or any with the controller when --hd is given. */
+    val hasHardDisc: Boolean get() = model.hardDisc || (model.hardDiscController && hardDiscGiven)
+
     companion object {
         fun parse(args: Array<String>): Options {
             var options = Options()
@@ -79,6 +96,12 @@ data class Options(
             while (i < args.size) {
                 options = when (val arg = args[i]) {
                     "--roms" -> options.copy(romDirectory = File(value()))
+                    "--model" -> options.copy(model = value().let { name ->
+                        ArcModel.named(name) ?: throw IllegalArgumentException(
+                            "--model must be one of " + ArcModel.entries.joinToString(", ") { it.title },
+                        )
+                    })
+                    "--hd" -> options.copy(hardDiscFile = File(value()), hardDiscGiven = true)
                     "--ram" -> options.copy(ramSize = when (value().uppercase()) {
                         "512K", "512" -> 0x80000
                         "1M", "1" -> 0x100000
@@ -135,7 +158,24 @@ data class Options(
  * roms/riscos311.rom into the jar; --roms DIR reads it from a directory.
  */
 class Roms(val os: ByteArray) {
-    fun newMachine(ramSize: Int, cmos: ByteArray?) = ArcMachine(os, ramSize, cmos)
+    /**
+     * A machine of [model], with [ramSize] in place of its own if given. A
+     * model with a hard disc fitted starts with one configured: blank CMOS
+     * RAM gets RISC OS's defaults with it, and CMOS RAM from a machine without
+     * one gets it added. A model without the controller has any configured
+     * hard discs taken out, so that it shows no drive :4.
+     */
+    fun newMachine(model: ArcModel, ramSize: Int?, cmos: ByteArray?): ArcMachine {
+        var data = cmos
+        if (model.hardDisc) {
+            val fresh = data == null || data.drop(0x10).all { it == 0.toByte() }
+            data = if (fresh) Cmos.defaults(os, model) else data!!
+            if (Cmos.hardDiscs(data) == 0) data = Cmos.withHardDiscs(data, 1)
+        } else if (!model.hardDiscController && data != null && Cmos.isValid(data) && Cmos.hardDiscs(data) > 0) {
+            data = Cmos.withHardDiscs(data, 0)
+        }
+        return ArcMachine(os, ramSize ?: model.ramSize, data, model.hardDiscController)
+    }
 
     companion object {
         const val NAME = "riscos311.rom"
@@ -236,8 +276,12 @@ class HeadlessRun(val machine: ArcMachine, val stop: String?, val labels: Map<In
  */
 fun runHeadlessToBreakpoint(roms: Roms, options: Options): HeadlessRun {
     val cmos = options.cmosFile?.takeIf { options.cmosGiven && it.isFile }?.readBytes()
-    val machine = roms.newMachine(options.ramSize, cmos)
+    val machine = roms.newMachine(options.model, options.ramSize, cmos)
     machine.cmos.time = Emulator::hostTime
+    if (options.hasHardDisc) {
+        val file = options.hardDiscFile?.takeIf { options.hardDiscGiven }
+        machine.hdc?.drives?.set(0, if (file != null) HardDiscFile.load(file) else HardDisc(AdfsHardDisc.blank()))
+    }
     for ((drive, file) in options.discs.withIndex()) {
         if (file != null) machine.fdc.drives[drive] = ProgramDisc.load(file)
     }
@@ -279,6 +323,8 @@ fun runHeadlessToBreakpoint(roms: Roms, options: Options): HeadlessRun {
         it.absoluteFile.parentFile?.mkdirs()
         it.writeBytes(machine.cmos.data)
     }
+    val hardDisc = machine.hdc?.drives?.get(0)
+    if (options.hardDiscGiven && hardDisc != null && hardDisc.changes > 0) options.hardDiscFile?.writeBytes(hardDisc.data)
     return HeadlessRun(machine, stop, debuggerLabels(built?.labels ?: emptyMap()))
 }
 
